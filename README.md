@@ -2,7 +2,7 @@
 
 # Grab
 
-Desktop app for downloading videos and music. Works with YouTube, TikTok, Instagram, Spotify and basically
+Desktop app for downloading videos and everything. Works with YouTube, TikTok, Instagram, Spotify and basically
 anything [yt-dlp](https://github.com/yt-dlp/yt-dlp) supports.
 
 ## Features
