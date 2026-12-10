@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Made by start.bat: the date of the last update
+.updated
+
+# Half-finished downloads, if you test inside this folder
+*.part
+*.ytdl
+*.tmp
+
+# OS clutter
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# build.bat output
+build/
+dist/
+.build-venv/
+*.spec
