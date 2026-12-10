@@ -1,0 +1,5 @@
+* text=auto
+# cmd.exe can misread batch files with Unix line endings
+*.bat text eol=crlf
+*.png binary
+*.ico binary
