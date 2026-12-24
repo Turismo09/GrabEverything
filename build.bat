@@ -1,5 +1,6 @@
 @echo off
-rem builds dist\Grab.exe (one file, nothing else needed)
+rem builds dist\Grab\Grab.exe and zips the folder
+rem a folder and not one big exe on purpose: single file exes unpack to temp, antivirus hates that
 cd /d "%~dp0"
 
 set "PY=python"
@@ -12,15 +13,19 @@ set "VPY=.build-venv\Scripts\python.exe"
 %VPY% -m pip install -q -U pip
 %VPY% -m pip install -q -U -r requirements.txt pyinstaller || goto :fail
 
-if not exist build mkdir build
-%VPY% -c "import art; art.write_ico(r'build\grab.ico')" || goto :fail
+set "VER="
+for /f %%v in ('%VPY% prebuild.py') do set "VER=%%v"
+if not defined VER goto :fail
 
-%VPY% -m PyInstaller --noconfirm --clean --onefile --windowed --name Grab --icon build\grab.ico ^
+%VPY% -m PyInstaller --noconfirm --clean --onedir --windowed --noupx --name Grab ^
+    --icon build\grab.ico --version-file build\version.txt --add-data "build\ytdlp.txt;." ^
     --collect-data customtkinter --collect-all yt_dlp_ejs --collect-all imageio_ffmpeg ^
     grab.py || goto :fail
 
+%VPY% -c "import shutil; shutil.make_archive(r'dist\Grab-%VER%-windows', 'zip', 'dist', 'Grab')" || goto :fail
+
 echo.
-echo done: dist\Grab.exe
+echo done: dist\Grab-%VER%-windows.zip
 exit /b 0
 
 :fail

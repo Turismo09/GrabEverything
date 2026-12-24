@@ -29,16 +29,24 @@ def _ready():
     return sorted(dirs, key=lambda d: _key(d.name))
 
 
+def _bundled():
+    # version that came with the exe, written by prebuild.py
+    try:
+        return (Path(sys._MEIPASS) / "ytdlp.txt").read_text().strip()
+    except (AttributeError, OSError):
+        return ""
+
+
 def use_newest():
     # has to run before anything imports yt_dlp
-    if not FROZEN:
+    if not FROZEN or not LIB.is_dir():
         return
     dirs = _ready()
-    if not dirs:
-        return
-    sys.path.insert(0, str(dirs[-1]))
+    best = dirs[-1] if dirs and _key(dirs[-1].name) > _key(_bundled()) else None
+    if best:
+        sys.path.insert(0, str(best))
     for d in LIB.iterdir():  # nothing's loaded from the old ones yet, safe to delete
-        if d != dirs[-1]:
+        if d != best:
             shutil.rmtree(d, ignore_errors=True)
 
 
@@ -56,6 +64,12 @@ def _wheel(name, version):
                 raise ValueError(f"{name} download didn't match its checksum")
             return raw
     raise LookupError(f"no wheel for {name} {version}")
+
+
+def newer(current):
+    # only asks pypi for the version number, doesn't download anything
+    latest = json.loads(_get("https://pypi.org/pypi/yt-dlp/json"))["info"]["version"]
+    return latest if _key(latest) > _key(current) else None
 
 
 def update(current):

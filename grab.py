@@ -21,8 +21,15 @@ import updater
 updater.use_newest()  # before engine imports yt_dlp
 
 import art  # noqa: E402
+import convert  # noqa: E402
 import engine  # noqa: E402
 from engine import AUDIO, AUDIO_QUALITIES, BROWSERS, GENERIC_TIERS, PLATFORMS, VIDEO, human_size, human_time  # noqa: E402
+
+try:
+    from tkinterdnd2 import DND_FILES, TkinterDnD
+    DropBase = TkinterDnD.DnDWrapper
+except ImportError:
+    TkinterDnD, DropBase = None, object
 
 BG = "#0d0f14"
 SURFACE = "#151821"
@@ -134,6 +141,7 @@ class JobRow(ctk.CTkFrame):
     def __init__(self, app, master, item):
         super().__init__(master, fg_color=SURFACE, corner_radius=14, border_width=1, border_color=BORDER)
         self.app, self.item = app, item
+        self.glyph = "sync" if item.site == "convert" else "download"
         self.grid_columnconfigure(1, weight=1)
 
         self.thumb_img = ctk.CTkImage(self._thumb(), size=art.ROW_SIZE)
@@ -172,6 +180,9 @@ class JobRow(ctk.CTkFrame):
             img = art.from_b64_jpeg(item.thumb_b64)
         if img is None:
             glyph = "music" if item.site in ("spotify", "soundcloud") or "MP3" in item.label else "video"
+            if item.site == "convert":
+                target = convert.BY_EXT.get(item.label.split()[-1].lower())
+                glyph = "music" if target and target.group == "audio" else "file"
             img = art.placeholder(art.ROW_SIZE, SURFACE_2, FAINT, glyph=glyph)
         return img
 
@@ -215,7 +226,7 @@ class JobRow(ctk.CTkFrame):
             self._status(f"Waiting · {item.label}", FAINT)
             self._buttons(("close", lambda: app.remove_item(item)))
         elif state == "running":
-            self._status(f"Starting · {item.label}", MUTED, "download", ACCENT)
+            self._status(f"Starting · {item.label}", MUTED, self.glyph, ACCENT)
             self._buttons(("close", lambda: app.cancel_job(item)))
         elif state == "done":
             bits = ["Saved", item.label]
@@ -259,7 +270,7 @@ class JobRow(ctk.CTkFrame):
         if p.get("eta") is not None:
             parts.append(f"{human_time(p['eta'])} left")
         parts.append(self.item.label)
-        self._status(" · ".join(parts), MUTED, "download", ACCENT)
+        self._status(" · ".join(parts), MUTED, self.glyph, ACCENT)
 
     def show_stage(self, d):
         text = d["text"]
@@ -273,7 +284,276 @@ class JobRow(ctk.CTkFrame):
         self._status(text, MUTED, "sync", ACCENT)
 
 
-class App(ctk.CTk):
+class ConvertPanel(ctk.CTkFrame):
+    COLUMNS = 7
+
+    def __init__(self, app, master):
+        super().__init__(master, fg_color="transparent")
+        self.app = app
+        self.infos, self.formats, self.picked = [], [], None
+        self.token = 0  # drops stale checks
+        self.last_pick = {}  # kind: format, so the next file starts with the same one
+        self.buttons = {}
+        self.shown = {}  # format: spot in the grid
+        self.marked = None
+        self._reset_job = None
+        self.grid_columnconfigure(0, weight=1)
+
+        bar = app._card(self)
+        bar.grid(row=0, column=0, sticky="ew")
+        bar.grid_columnconfigure(1, weight=1)
+        self.badge = ctk.CTkImage(art.badge(SURFACE_2, glyph="sync", ink=MUTED), size=(34, 34))
+        ctk.CTkLabel(bar, text="", image=self.badge, width=34).grid(row=0, column=0, padx=(14, 4), pady=12)
+        self.path_lbl = ctk.CTkLabel(bar, text="", height=40, font=app.font(15), anchor="w")
+        self.path_lbl.grid(row=0, column=1, sticky="ew", padx=12)
+        self.clear_btn = app.icon_button(bar, "close", self.clear)
+        self.clear_btn.grid(row=0, column=2, padx=(0, 4))
+        app._button(bar, "Choose files", self.choose, glyph="file", width=130, height=40).grid(
+            row=0, column=3, padx=(4, 12), pady=12)
+
+        card = app._card(self, height=276)
+        card.grid(row=1, column=0, sticky="ew", pady=(12, 0))
+        card.grid_propagate(False)
+        card.grid_columnconfigure(0, weight=1)
+        card.grid_rowconfigure(0, weight=1)
+        self.views = {}
+        for name in ("empty", "loading", "error", "ready"):
+            view = ctk.CTkFrame(card, fg_color="transparent")
+            view.grid(row=0, column=0, sticky="nsew", padx=18, pady=16)
+            view.grid_remove()
+            self.views[name] = view
+        self._build_message(self.views["empty"], "file", FAINT, "Pick a file" + (" or drop it here" if app.can_drop else ""),
+                            "Videos, music, pictures, PDF, Word, Excel, PowerPoint, subtitles, zip")
+        self._build_message(self.views["loading"], "sync", ACCENT, "Checking the file...", "")
+        self.error_title, self.error_text = self._build_message(self.views["error"], "error", BAD, "", "")
+        self._build_ready(self.views["ready"])
+        self.clear()
+
+    def _build_message(self, view, glyph, color, title, text):
+        box = ctk.CTkFrame(view, fg_color="transparent")
+        box.place(relx=0.5, rely=0.5, anchor="center")
+        ctk.CTkLabel(box, text="", image=self.app.icon(glyph, color, 30)).pack()
+        head = ctk.CTkLabel(box, text=title, font=self.app.font(18, "semibold"), text_color=TEXT)
+        head.pack(pady=(14, 2))
+        sub = ctk.CTkLabel(box, text=text, font=self.app.font(13), text_color=MUTED)
+        sub.pack()
+        return head, sub
+
+    def _build_ready(self, view):
+        app = self.app
+        view.grid_columnconfigure(1, weight=1)
+        view.grid_rowconfigure(0, weight=1)
+        self.thumb_lbl = ctk.CTkLabel(view, text="", image=app.placeholder_img)
+        self.thumb_lbl.grid(row=0, column=0, padx=(0, 22))
+
+        col = self.col = ctk.CTkFrame(view, fg_color="transparent", width=300, height=240)
+        col.grid(row=0, column=1, sticky="nsew")
+        col.grid_propagate(False)  # fixed size, same tk resize loop as JobRow
+        col.grid_columnconfigure(0, weight=1)
+        col.grid_rowconfigure(3, weight=1)
+
+        top = ctk.CTkFrame(col, fg_color="transparent")
+        top.grid(row=0, column=0, sticky="w")
+        self.kind_chip = app._chip(top)
+        self.kind_chip.pack(side="left")
+        self.detail_lbl = ctk.CTkLabel(top, text="", font=app.font(13), text_color=MUTED, height=24)
+        self.detail_lbl.pack(side="left", padx=(10, 0))
+        self.title_lbl = ctk.CTkLabel(col, text="", font=app.font(17, "semibold"), text_color=TEXT, anchor="w", height=24)
+        self.title_lbl.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+
+        self.search = ctk.CTkEntry(col, height=34, corner_radius=9, border_width=1, border_color=BORDER,
+                                   fg_color=SURFACE_2, text_color=TEXT, font=app.font(13),
+                                   placeholder_text="Search formats, like mp3 or ringtone", placeholder_text_color=FAINT)
+        self.search.grid(row=2, column=0, sticky="ew", pady=(8, 8))
+        self.search.bind("<KeyRelease>", self._on_search)
+
+        self.grid_box = ctk.CTkScrollableFrame(col, fg_color="transparent", corner_radius=0, height=84,
+                                               scrollbar_button_color=SURFACE_2, scrollbar_button_hover_color=SURFACE_3)
+        self.grid_box.grid(row=3, column=0, sticky="nsew")
+        self.grid_box._scrollbar.configure(height=0)  # its own minimum is taller than the box
+        app._autohide_scrollbar(self.grid_box)
+        for n in range(self.COLUMNS):
+            self.grid_box.grid_columnconfigure(n, weight=1, uniform="format")
+        self.none_lbl = ctk.CTkLabel(self.grid_box, text="", font=app.font(13), text_color=MUTED, anchor="w")
+
+        action = ctk.CTkFrame(col, fg_color="transparent")
+        action.grid(row=4, column=0, sticky="ew", pady=(8, 0))
+        action.grid_columnconfigure(0, weight=1)
+        self.pick_lbl = ctk.CTkLabel(action, text="", font=app.font(13), text_color=MUTED, anchor="w")
+        self.pick_lbl.grid(row=0, column=0, sticky="ew", padx=(2, 10))
+        self.go_btn = ctk.CTkButton(action, text="Convert", image=app.icon("sync", "white", 16), compound="left",
+                                    width=160, height=42, corner_radius=11, fg_color=ACCENT, hover_color=ACCENT_HOVER,
+                                    text_color="white", text_color_disabled=FAINT, font=app.font(15, "semibold"),
+                                    command=self.start)
+        self.go_btn.grid(row=0, column=1, sticky="e")
+        col.bind("<Configure>", lambda _e: self._fit())
+
+    def _show(self, name):
+        for key, view in self.views.items():
+            view.grid() if key == name else view.grid_remove()
+        self.view = name
+
+    def _fit(self):
+        if self.infos:
+            title = self.infos[0].name if len(self.infos) == 1 else f"{len(self.infos)} files"
+            self.title_lbl.configure(text=ellipsize(title, self.app.font(17, "semibold"), self.col.winfo_width() - 4))
+
+    def clear(self):
+        self.token += 1
+        self.infos, self.formats, self.picked = [], [], None
+        self.path_lbl.configure(text="No file picked", text_color=FAINT)
+        self.clear_btn.grid_remove()
+        self._show("empty")
+
+    def choose(self):
+        paths = filedialog.askopenfilenames(parent=self.app, title="Files to convert")
+        if paths:
+            self.load(paths)
+
+    def load(self, paths):
+        files = []
+        for path in map(os.path.normpath, paths):
+            if os.path.isdir(path):
+                inside = (os.path.join(path, name) for name in sorted(os.listdir(path)))
+                files += [p for p in inside if os.path.isfile(p)]
+            else:
+                files.append(path)
+        if not files:
+            self._error("That folder is empty.")
+            return
+        self.token += 1
+        token = self.token
+        text = engine.short_path(files[0], 70) if len(files) == 1 else engine.short_path(os.path.dirname(files[0]), 70)
+        self.path_lbl.configure(text=text, text_color=TEXT)
+        self.clear_btn.grid()
+        self._show("loading")
+
+        def work():
+            self.app.events.put(("checked", token, convert.detect_all(files, self.app.ffmpeg)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _error(self, title, text=""):
+        self.error_title.configure(text=title)
+        self.error_text.configure(text=text)
+        self._show("error")
+
+    def on_checked(self, token, infos):
+        if token != self.token:
+            return
+        good = [i for i in infos if not i.problem]
+        if not good:
+            self._error(infos[0].problem, infos[0].name if len(infos) == 1 else f"None of the {len(infos)} files work.")
+            return
+        self.formats = convert.common_targets(good)
+        if not self.formats:
+            self._error("These can't all turn into the same type.", "Do them separately.")
+            return
+        self.infos = good
+        first = good[0]
+        kinds = {i.label for i in good}
+        self.kind_chip.configure(text=first.label if len(kinds) == 1 else "Mixed")
+        bits = [first.detail] if len(good) == 1 and first.detail else []
+        bits.append(human_size(sum(i.size for i in good)))
+        if len(good) < len(infos):
+            bits.append(f"{len(infos) - len(good)} can't be converted")
+        self.detail_lbl.configure(text=" · ".join(bits))
+        self.thumb = ctk.CTkImage(self._picture(first), size=art.PREVIEW_SIZE)
+        self.thumb_lbl.configure(image=self.thumb)
+        self.search.delete(0, "end")
+        self.picked = next((f for f in self.formats if f.ext == self.last_pick.get(first.kind)), None)
+        if self.picked:  # the one you used last goes first
+            self.formats.remove(self.picked)
+            self.formats.insert(0, self.picked)
+        self._fit()
+        self._show_formats(self.formats)
+        self._show("ready")
+        self.focus_set()  # not the search box, its hint would vanish
+        getattr(self.search, "_activate_placeholder", lambda: None)()
+
+    def _picture(self, info):
+        if info.thumb is not None:
+            return art.fit_thumb(info.thumb, art.PREVIEW_SIZE)
+        return art.placeholder(art.PREVIEW_SIZE, SURFACE_2, FAINT, glyph="music" if info.kind == "audio" else "file")
+
+    def _show_formats(self, formats):
+        spots = {f.ext: n for n, f in enumerate(formats)}
+        for ext in self.shown.keys() - spots.keys():
+            self.buttons[ext].grid_remove()
+        self.none_lbl.grid_remove()
+        for n, f in enumerate(formats):
+            if f.ext not in self.buttons:
+                self.buttons[f.ext] = ctk.CTkButton(
+                    self.grid_box, text=f.ext.upper(), width=10, height=32, corner_radius=8, fg_color=SURFACE_2,
+                    hover_color=SURFACE_3, text_color=TEXT, border_width=1, border_color=BORDER,
+                    font=self.app.font(12, "semibold"), command=lambda f=f: self.pick(f))
+            if self.shown.get(f.ext) != n:  # only move what changed, redrawing all of them is slow
+                self.buttons[f.ext].grid(row=n // self.COLUMNS, column=n % self.COLUMNS, sticky="ew", padx=(0, 6), pady=(0, 6))
+        self.shown = spots
+        if not formats:
+            text = self.search.get().strip()
+            known = convert.search(convert.FORMATS, text)
+            name = f"{self.infos[0].ext.upper()} files" if len(self.infos) == 1 else "These files"
+            self.none_lbl.configure(text=f"{name} can't turn into {known[0].ext.upper()}." if known else
+                                    f"Don't know \"{ellipsize(text, self.app.font(13), 200)}\".")
+            self.none_lbl.grid(row=0, column=0, columnspan=self.COLUMNS, sticky="w", padx=2, pady=4)
+        self.grid_box._parent_canvas.yview_moveto(0)
+        self._mark()
+
+    def _mark(self):
+        new = self.picked.ext if self.picked else None
+        if new != self.marked:
+            if self.marked:
+                self.buttons[self.marked].configure(fg_color=SURFACE_2, border_color=BORDER)
+            if new:
+                self.buttons[new].configure(fg_color=SELECTED, border_color=ACCENT)
+            self.marked = new
+        self.pick_lbl.configure(text=f"{self.picked.ext.upper()} · {self.picked.name}" if self.picked else "Pick a format")
+        self.go_btn.configure(state="normal" if self.picked else "disabled", fg_color=ACCENT if self.picked else SURFACE_3)
+
+    def _on_search(self, event):
+        if event.keysym in ("Return", "Escape"):
+            return
+        text = self.search.get().strip()
+        found = convert.search(self.formats, text)
+        if text:
+            self.picked = found[0] if found else None
+        self._show_formats(found)
+
+    def type_ahead(self, event):
+        # typing anywhere on the page searches
+        if self.view != "ready" or not event.char or not event.char.isprintable() or event.char == " ":
+            return
+        focus = self.app.focus_get()
+        if focus is None or not str(focus).startswith(str(self.search)):
+            self.search.focus_set()
+            self.search.insert("end", event.char)
+            self._on_search(event)
+
+    def pick(self, f):
+        self.picked = f
+        self._mark()
+
+    def start(self):
+        if self.view != "ready" or not self.picked:
+            return
+        job = convert.ConvertJob(self.app.events, self.infos, self.picked.ext, self.app.ffmpeg,
+                                 self.app.settings["folder"])
+        self.last_pick[self.infos[0].kind] = self.picked.ext
+        if any(getattr(i, "key", None) == job.key and i.state in ("queued", "running") for i in self.app.items.values()):
+            self._flash("Already added", "info")
+            return
+        self.app._add_job(job)
+        self._flash("Added", "check")
+
+    def _flash(self, text, glyph):
+        if self._reset_job:
+            self.after_cancel(self._reset_job)
+        self.go_btn.configure(text=text, image=self.app.icon(glyph, "white", 16))
+        self._reset_job = self.after(1500, lambda: self.go_btn.configure(
+            text="Convert", image=self.app.icon("sync", "white", 16)))
+
+
+class App(ctk.CTk, DropBase):
     def __init__(self):
         super().__init__(fg_color=BG)
         self.title(engine.APP_NAME)
@@ -304,19 +584,37 @@ class App(ctk.CTk):
         self.history = engine.load_history()
 
         self.page = "main"
+        self.tool = "download"  # or "convert"
         self.row_gap = 8
         self._last_clip = None
         self._clip_job = None
         self._go_reset = None
 
+        self.can_drop = self._enable_drop()
         self._build()
         self._load_history_rows()
         self._show_view("empty")
         self._bind_keys()
         self.after(80, self._poll_events)
         self.after(500, self._check_clipboard)
-        self.after(3000, self._auto_update)
+        self.after(3000, self._check_ytdlp)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _enable_drop(self):
+        try:
+            TkinterDnD._require(self)
+            self.drop_target_register(DND_FILES)
+            self.dnd_bind("<<Drop>>", self._on_drop)
+            return True
+        except Exception:
+            return False
+
+    def _on_drop(self, event):
+        paths = self.tk.splitlist(event.data)
+        if paths:
+            self._set_tool("convert")
+            self.convert_panel.load(paths)
+        return event.action
 
     def _set_icon(self):
         try:
@@ -416,28 +714,38 @@ class App(ctk.CTk):
 
         right = ctk.CTkFrame(head, fg_color="transparent")
         right.grid(row=0, column=2, sticky="e")
-        self.deno_pill = None
+        self.deno_pill = self.update_pill = None
         pills = []
         if not self.ffmpeg:
             pills.append(("ffmpeg missing", self._toggle_settings))
         if not self.js_runtime[0]:
             pills.append(("Install Deno", self._install_deno))
-        for text, command in pills:
-            pill = ctk.CTkButton(right, text=f" {text}", image=self.icon("warning", WARN, 14), compound="left",
-                                 height=32, corner_radius=16, fg_color=WARN_SOFT, hover_color=BAD_SOFT,
-                                 text_color=WARN, font=self.font(12, "semibold"), width=10, command=command)
-            pill.pack(side="left", padx=(0, 8))
-            if command == self._install_deno:
-                self.deno_pill = pill
         self.settings_btn = self._button(right, "Settings", self._toggle_settings, glyph="settings", width=112)
         self.settings_btn.pack(side="left")
+        self.tool_btn = self._button(right, "Convert files", self._on_tool_btn, glyph="sync", width=146)
+        self.tool_btn.pack(side="left", padx=(0, 8), before=self.settings_btn)
+        self.header_right = right
+        for text, command in pills:
+            pill = self._pill(text, command, "warning")
+            if command == self._install_deno:
+                self.deno_pill = pill
+
+    def _pill(self, text, command, glyph):
+        pill = ctk.CTkButton(self.header_right, text=f" {text}", image=self.icon(glyph, WARN, 14), compound="left",
+                             height=32, corner_radius=16, fg_color=WARN_SOFT, hover_color=BAD_SOFT,
+                             text_color=WARN, text_color_disabled=WARN, font=self.font(12, "semibold"), width=10,
+                             command=command)
+        pill.pack(side="left", padx=(0, 8), before=self.tool_btn)
+        return pill
 
     def _build_main(self, page):
         page.grid_columnconfigure(0, weight=1)
         page.grid_rowconfigure(3, weight=1)
 
+        self.convert_panel = ConvertPanel(self, page)
+
         # link bar
-        bar = self._card(page)
+        bar = self.link_bar = self._card(page)
         bar.grid(row=0, column=0, sticky="ew")
         bar.grid_columnconfigure(1, weight=1)
         self.site_lbl = ctk.CTkLabel(bar, text="", image=self.site_badges[None], width=34)
@@ -474,7 +782,7 @@ class App(ctk.CTk):
         head = ctk.CTkFrame(page, fg_color="transparent")
         head.grid(row=2, column=0, sticky="ew", pady=(22, 8))
         head.grid_columnconfigure(1, weight=1)
-        ctk.CTkLabel(head, text="Downloads", font=self.font(16, "semibold"), text_color=TEXT).grid(
+        ctk.CTkLabel(head, text="Files", font=self.font(16, "semibold"), text_color=TEXT).grid(
             row=0, column=0, sticky="w", padx=(4, 0))
         self.count_lbl = ctk.CTkLabel(head, text="", font=self.font(12, "semibold"), text_color=MUTED,
                                       fg_color=SURFACE_2, corner_radius=9, height=22, padx=8)
@@ -490,7 +798,7 @@ class App(ctk.CTk):
         self._autohide_scrollbar(self.list, on_change=self._on_list_scrollbar)
         self.list_empty = ctk.CTkFrame(self.list, fg_color="transparent")
         ctk.CTkLabel(self.list_empty, text="", image=self.icon("download", FAINT, 26)).pack(pady=(26, 6))
-        ctk.CTkLabel(self.list_empty, text="Nothing downloaded yet", font=self.font(14, "semibold"),
+        ctk.CTkLabel(self.list_empty, text="Nothing here yet", font=self.font(14, "semibold"),
                      text_color=MUTED).pack()
 
         # footer
@@ -498,14 +806,15 @@ class App(ctk.CTk):
         foot.grid(row=4, column=0, sticky="ew", pady=(10, 0))
         foot.grid_columnconfigure(3, weight=1)
         ctk.CTkLabel(foot, text="", image=self.icon("folder", FAINT, 14)).grid(row=0, column=0, padx=(4, 6))
-        ctk.CTkLabel(foot, text="Saving to", font=self.font(12), text_color=FAINT).grid(row=0, column=1)
+        self.saving_lbl = ctk.CTkLabel(foot, text="", font=self.font(12), text_color=FAINT)
+        self.saving_lbl.grid(row=0, column=1)
         self.folder_link = self._link_button(foot, "", self._choose_folder, color=MUTED, anchor="w")
         self.folder_link.grid(row=0, column=2, sticky="w", padx=(2, 0))
         self.login_chip = self._link_button(foot, "", self._toggle_settings, color=MUTED,
                                             image=self.icon("lock", MUTED, 13), compound="left")
         self.login_chip.grid(row=0, column=4, padx=(0, 10))
-        ctk.CTkLabel(foot, text="Ctrl+V paste · Enter download · Esc clear", font=self.font(12),
-                     text_color=FAINT).grid(row=0, column=5, padx=(0, 4))
+        self.keys_lbl = ctk.CTkLabel(foot, text="", font=self.font(12), text_color=FAINT)
+        self.keys_lbl.grid(row=0, column=5, padx=(0, 4))
         self._refresh_footer()
 
     def _build_empty_view(self, view):
@@ -702,16 +1011,54 @@ class App(ctk.CTk):
             self.page_settings.grid(row=1, column=0, sticky="nsew", padx=PAD, pady=(18, 18))
             self.settings_btn.configure(state="disabled")
             self.page = "settings"
+            self._refresh_tool_btn()
         else:
             self.page_settings.grid_remove()
             self.page_main.grid()
             self.settings_btn.configure(state="normal")
             self.page = "main"
+            self._refresh_tool_btn()
+
+    def _on_tool_btn(self):
+        self._set_tool("download" if self.tool == "convert" and self.page == "main" else "convert")
+
+    def _set_tool(self, tool):
+        if self.page != "main":
+            self._toggle_settings()
+        if tool != self.tool:
+            self.tool = tool
+            converting = tool == "convert"
+            for widget in (self.link_bar, self.preview):
+                widget.grid_remove() if converting else widget.grid()
+            if converting:
+                self.convert_panel.grid(row=0, column=0, rowspan=2, sticky="ew")
+            else:
+                self.convert_panel.grid_remove()
+            self.focus_set()
+            self._refresh_footer()
+            self._check_clipboard()
+        self._refresh_tool_btn()
+
+    def _refresh_tool_btn(self):
+        back = self.tool == "convert" and self.page == "main"
+        self.tool_btn.configure(text="Download links" if back else "Convert files",
+                                image=self.icon("download" if back else "sync", TEXT, 15))
+
+    def _on_links(self):
+        return self.page == "main" and self.tool == "download"
+
+    def _converting(self):
+        return self.page == "main" and self.tool == "convert"
 
     def _refresh_footer(self):
+        converting = self.tool == "convert"
+        self.saving_lbl.configure(text="Saves next to the original" if converting else "Saving to")
+        self.folder_link.grid_remove() if converting else self.folder_link.grid()
+        self.keys_lbl.configure(text="Ctrl+O choose · Enter convert · Esc clear" if converting else
+                                "Ctrl+V paste · Enter download · Esc clear")
         self.folder_link.configure(text=engine.short_path(self.settings["folder"], 60))
         browser = self.settings["browser"]
-        if browser == "No login":
+        if browser == "No login" or converting:
             self.login_chip.grid_remove()
         else:
             self.login_chip.configure(text=f" {browser} login")
@@ -777,7 +1124,7 @@ class App(ctk.CTk):
             return
         known = [j.frac for j in running if getattr(j, "frac", None) is not None]
         percent = f"{sum(known) / len(known) * 100:.0f}% · " if known else ""
-        self.title(f"{percent}{len(running)} downloading · {engine.APP_NAME}")
+        self.title(f"{percent}{len(running)} running · {engine.APP_NAME}")
 
     def _read_clipboard(self):
         try:
@@ -807,7 +1154,7 @@ class App(ctk.CTk):
         self._fetch_now()
 
     def _clear_link(self):
-        if self.page != "main":
+        if not self._on_links():
             return
         self.fetch_token += 1
         if self.fetch_job:
@@ -838,7 +1185,7 @@ class App(ctk.CTk):
         return "break"
 
     def _on_ctrl_v(self, _event=None):
-        if self.page != "main":
+        if not self._on_links():
             return None
         focus = self.focus_get()
         if focus is not None and str(focus).startswith(str(self.url_entry)):
@@ -853,7 +1200,7 @@ class App(ctk.CTk):
 
     def _check_clipboard(self):
         self._clip_job = None
-        if not self.settings["watch_clipboard"] or self.page != "main":
+        if not self.settings["watch_clipboard"] or not self._on_links():
             return
         text = self._read_clipboard()
         if not text or text == self._last_clip:
@@ -1064,14 +1411,16 @@ class App(ctk.CTk):
         self._refresh_list_chrome()
 
     def _pump(self):
-        running = sum(1 for i in self.items.values() if i.state == "running")
-        waiting = sorted((i for i in self.items.values() if i.state == "queued"), key=lambda j: j.id)
-        for job in waiting:
-            if running >= self.settings["parallel"]:
-                break
-            job.start()
-            running += 1
-            self.rows[job.id].refresh()
+        # converting has its own two slots, so it doesn't hold up downloads
+        free = {False: self.settings["parallel"], True: 2}
+        for item in self.items.values():
+            if item.state == "running":
+                free[item.site == "convert"] -= 1
+        for job in sorted((i for i in self.items.values() if i.state == "queued"), key=lambda j: j.id):
+            if free[job.site == "convert"] > 0:
+                free[job.site == "convert"] -= 1
+                job.start()
+                self.rows[job.id].refresh()
         self._update_title()
 
     def _refresh_list_chrome(self):
@@ -1205,7 +1554,7 @@ class App(ctk.CTk):
         self.error_login_menu.set(value)
         self.settings_login_menu.set(value)
         self._refresh_footer()
-        if self.failed_url and self.page == "main":
+        if self.failed_url and self._on_links():
             self._set_entry(self.failed_url)
             self._fetch_now(force=True)
 
@@ -1221,22 +1570,32 @@ class App(ctk.CTk):
     def _update_ytdlp(self):
         self.update_btn.configure(state="disabled", text="Updating...")
         self.update_lbl.configure(text="", text_color=MUTED)
+        if self.update_pill:
+            self.update_pill.configure(text=" Updating...", state="disabled")
 
         def work():
             self.events.put(("update",) + engine.update_ytdlp())
         threading.Thread(target=work, daemon=True).start()
 
-    def _auto_update(self):
-        # the exe has no start.bat doing this, so check once a day
-        today = dt.date.today().isoformat()
-        if not updater.FROZEN or self.settings.get("ytdlp_checked") == today:
+    def _check_ytdlp(self):
+        # the exe has no start.bat doing this. only looks, never downloads by itself
+        if not updater.FROZEN or self.settings.get("ytdlp_checked") == dt.date.today().isoformat():
             return
-        self.settings["ytdlp_checked"] = today
-        engine.save_settings(self.settings)
 
         def work():
-            self.events.put(("auto_update",) + engine.update_ytdlp())
+            try:
+                self.events.put(("ytdlp_checked", updater.newer(engine.ytdlp_version())))
+            except Exception:
+                pass  # offline, try again next start
         threading.Thread(target=work, daemon=True).start()
+
+    def _on_ytdlp_checked(self, new):
+        if new:  # keep asking every start until it's updated
+            if not self.update_pill:
+                self.update_pill = self._pill("Update yt-dlp", self._update_ytdlp, "sync")
+            return
+        self.settings["ytdlp_checked"] = dt.date.today().isoformat()
+        engine.save_settings(self.settings)
 
     def _install_deno(self):
         if not messagebox.askyesno("Install Deno", "YouTube needs Deno for most formats.\n"
@@ -1276,8 +1635,26 @@ class App(ctk.CTk):
         self.url_entry.bind("<Return>", self._on_enter)
         self.bind("<Control-v>", self._on_ctrl_v)
         self.bind("<Control-V>", self._on_ctrl_v)
-        self.bind("<Escape>", lambda _e: self._clear_link() if self.page == "main" else self._toggle_settings())
+        self.bind("<Control-o>", self._on_ctrl_o)
+        self.bind("<Control-O>", self._on_ctrl_o)
+        self.bind("<Escape>", self._on_escape)
+        self.bind("<Return>", lambda _e: self.convert_panel.start() if self._converting() else None)
+        self.bind("<Key>", lambda e: self.convert_panel.type_ahead(e) if self._converting() else None)
         self.bind("<FocusIn>", self._on_focus_in)
+
+    def _on_ctrl_o(self, _event=None):
+        self._set_tool("convert")
+        self.convert_panel.choose()
+
+    def _on_escape(self, _event=None):
+        if self.page != "main":
+            self._toggle_settings()
+        elif self.tool == "download":
+            self._clear_link()
+        elif self.convert_panel.view != "empty":
+            self.convert_panel.clear()
+        else:
+            self._set_tool("download")
 
     def _poll_events(self):
         try:
@@ -1287,14 +1664,17 @@ class App(ctk.CTk):
                     self._on_fetched(*event[1:])
                 elif event[0] == "job":
                     self._on_job_event(*event[1:])
+                elif event[0] == "checked":
+                    self.convert_panel.on_checked(*event[1:])
                 elif event[0] == "update":
                     ok, message = event[1:]
                     self.update_btn.configure(state="normal", text="Update")
                     self.update_lbl.configure(text=message, text_color=GOOD if ok else BAD)
-                elif event[0] == "auto_update":
-                    ok, message = event[1:]
-                    if ok and message.startswith("Updated"):
-                        self.update_lbl.configure(text=message, text_color=GOOD)
+                    if self.update_pill:
+                        self.update_pill.configure(text=" Restart Grab to finish" if ok else " Update failed, retry",
+                                                   state="disabled" if ok else "normal")
+                elif event[0] == "ytdlp_checked":
+                    self._on_ytdlp_checked(event[1])
                 elif event[0] == "deno":
                     self._on_deno_installed(event[1])
         except queue.Empty:
@@ -1304,7 +1684,7 @@ class App(ctk.CTk):
     def _on_close(self):
         running = [i for i in self.items.values() if i.state == "running"]
         if running and not messagebox.askyesno(
-                "Quit Grab?", f"{len(running)} download{'s' if len(running) > 1 else ''} still running. Quit anyway?",
+                "Quit Grab?", f"{len(running)} still running. Quit anyway?",
                 parent=self):
             return
         engine.save_settings(self.settings)
@@ -1329,7 +1709,11 @@ def main():
             pass
     ctk.set_appearance_mode("dark")
     try:
-        App().mainloop()
+        app = App()
+        files = [a for a in sys.argv[1:] if os.path.exists(a)]  # dropped on the exe
+        if files:
+            app.after(100, lambda: (app._set_tool("convert"), app.convert_panel.load(files)))
+        app.mainloop()
     except Exception:
         log_crash(traceback.format_exc())
         try:

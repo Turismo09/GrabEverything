@@ -17,7 +17,7 @@ GLYPHS = {
     "retry": "", "folder": "", "play": "", "check": "",
     "error": "", "link": "", "back": "", "video": "",
     "audio": "", "trash": "", "warning": "", "music": "",
-    "list": "", "lock": "", "info": "", "sync": "",
+    "list": "", "lock": "", "info": "", "sync": "", "file": "",
 }
 
 _icon_font_cache = {}

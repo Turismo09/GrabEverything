@@ -24,7 +24,7 @@ import updater
 from spotify import QuietLogger, http_get
 
 APP_NAME = "Grab"
-VERSION = "2.0"
+VERSION = "2.2"
 
 SETTINGS_FILE = Path.home() / ".grab_settings.json"
 HISTORY_FILE = Path.home() / ".grab_history.json"
