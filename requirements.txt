@@ -2,3 +2,9 @@ yt-dlp[default]
 customtkinter
 pillow
 imageio-ffmpeg
+tkinterdnd2
+pillow-heif
+pypdfium2
+resvg-py
+openpyxl
+comtypes; sys_platform == "win32"
