@@ -1,0 +1,189 @@
+# builds and tests every version. when you publish a release, the finished files get added to it
+name: build
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "assets/**"]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  computer:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows, os: windows-2025 }
+          - { name: mac, os: macos-15 }
+          - { name: mac-intel, os: macos-15-intel }
+          - { name: linux, os: ubuntu-22.04 }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q tk xvfb fonts-dejavu-core
+      - run: python -m pip install -q -r requirements.txt pyinstaller
+      - name: Build
+        run: |
+          echo "VER=$(python prebuild.py)" >> "$GITHUB_ENV"
+          case "$RUNNER_OS" in
+            Windows) MORE="--icon build/grab.ico --version-file build/version.txt" ;;
+            macOS) MORE="--icon build/grab.icns --osx-bundle-identifier io.github.turismo09.grab" ;;
+          esac
+          python -m PyInstaller --noconfirm --clean --onedir --windowed --noupx --name Grab $MORE \
+            --add-data "build/ytdlp.txt:." --collect-data customtkinter --collect-all yt_dlp_ejs --collect-all imageio_ffmpeg grab.py
+      - name: Test
+        run: |
+          case "$RUNNER_OS" in
+            Windows) dist/Grab/Grab.exe --test || BAD=1 ;;
+            macOS) dist/Grab.app/Contents/MacOS/Grab --test || BAD=1 ;;
+            Linux) xvfb-run -a dist/Grab/Grab --test || BAD=1 ;;
+          esac
+          cat grab-test.txt
+          sed -n 's/^FAIL */::error::/p' grab-test.txt
+          [ -z "$BAD" ]
+      - name: Pack
+        run: |
+          mkdir out
+          case "$RUNNER_OS" in
+            Windows) python -c "import shutil; shutil.make_archive('out/Grab-$VER-windows', 'zip', 'dist', 'Grab')" ;;
+            macOS) ditto -c -k --keepParent dist/Grab.app "out/Grab-$VER-${{ matrix.name }}.zip" ;;
+            Linux) tar -czf "out/Grab-$VER-linux.tar.gz" -C dist Grab ;;
+          esac
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: out/*
+
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      ANDROID_KEY: ${{ secrets.ANDROID_KEY }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "9.3.1"
+      - name: Build
+        run: |
+          # without the secrets it gets signed with a throwaway key, then updating means uninstalling the old one first
+          if [ -n "$ANDROID_KEY" ]; then
+            echo "$ANDROID_KEY" | base64 -d > "$RUNNER_TEMP/grab.p12"
+            export ANDROID_KEY_FILE="$RUNNER_TEMP/grab.p12"
+          fi
+          VER=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' engine.py)
+          mkdir out
+          build() {
+            (cd android && gradle -q :app:assembleRelease "$@") > gradle.log 2>&1 || {
+              cat gradle.log
+              grep -E "^(e: |> |error:|ERROR:|.*: error:)|Could not|went wrong" gradle.log | head -8 | sed 's/^/::error::/'
+              return 1
+            }
+          }
+          build
+          cp android/app/build/outputs/apk/release/app-release.apk "out/Grab-$VER-android.apk"
+          build -Pemulator
+          cp android/app/build/outputs/apk/release/app-release.apk test.apk
+      - name: Check ffmpeg has everything it needs
+        run: sh android/libs.sh out/*.apk
+      - name: Let the emulator go fast
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Test
+        uses: ReactiveCircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          ram-size: 4096M
+          disk-size: 8G
+          script: sh android/test.sh test.apk
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android
+          path: out/*
+
+  iphone:
+    runs-on: macos-15
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Get the parts
+        run: |
+          brew install -q xcodegen
+          sh ios/get.sh
+          cd ios && xcodegen
+      - name: Build
+        run: |
+          VER=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' engine.py)
+          build() {
+            xcodebuild -project ios/Grab.xcodeproj -target Grab -configuration Release -sdk "$1" ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+              SYMROOT="$PWD/build" OBJROOT="$PWD/build/obj" MARKETING_VERSION="$VER" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO > "$1.log" 2>&1 || {
+              grep -E "error:|fatal" "$1.log" | sort -u | head -20 | sed 's/^/::error::/'
+              tail -60 "$1.log"
+              return 1
+            }
+          }
+          build iphoneos
+          build iphonesimulator
+          mkdir -p out Payload
+          cp -R build/Release-iphoneos/Grab.app Payload/
+          zip -qry "out/Grab-$VER-iphone.ipa" Payload
+      - name: Test
+        run: |
+          python -m pip install -q imageio-ffmpeg
+          bash ios/test.sh build/Release-iphonesimulator/Grab.app
+      - uses: actions/upload-artifact@v7
+        with:
+          name: iphone
+          path: out/*
+
+  # whatever got built and passed its test goes on the release
+  attach:
+    needs: [computer, android, iphone]
+    if: always() && github.event_name == 'release'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - run: gh release upload "$TAG" files/* --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
