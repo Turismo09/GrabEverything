@@ -21,6 +21,37 @@ GLYPHS = {
     "compress": "",
 }
 
+# only windows has that font, everything else gets these
+LINES = {
+    "download": "M12 4v11M7 10.5l5 5 5-5M5 20h14",
+    "paste": "M9 5H6.5v15h11V5H15M9 3.5h6v3H9z",
+    "settings": "M12 9.2a2.8 2.8 0 100 5.6 2.8 2.8 0 000-5.6zM10.5 5.7L10.7 3.4L13.3 3.4L13.5 5.7L15.4 6.5L17.2 5L19 "
+                "6.8L17.5 8.6L18.3 10.5L20.6 10.7L20.6 13.3L18.3 13.5L17.5 15.4L19 17.2L17.2 19L15.4 17.5L13.5 18.3L1"
+                "3.3 20.6L10.7 20.6L10.5 18.3L8.6 17.5L6.8 19L5 17.2L6.5 15.4L5.7 13.5L3.4 13.3L3.4 10.7L5.7 10.5L6.5"
+                " 8.6L5 6.8L6.8 5L8.6 6.5z",
+    "close": "M6.5 6.5l11 11M17.5 6.5l-11 11",
+    "retry": "M19 12a7 7 0 11-2.2-5.1M19 4v4.2h-4.2",
+    "folder": "M3.5 18.5v-13H9l2 2.5h9.5v10.5z",
+    "play": "M8 5.5v13l10.5-6.5z",
+    "check": "M5 12.5l4.5 4.5L19 7.5",
+    "error": "M12 3.8a8.2 8.2 0 100 16.4 8.2 8.2 0 000-16.4zM12 8v5M12 16v.2",
+    "link": "M10 14a3.6 3.6 0 005.1 0l3.2-3.2a3.6 3.6 0 00-5.1-5.1l-1.4 1.4M14 10a3.6 3.6 0 00-5.1 0l-3.2 3.2"
+            "a3.6 3.6 0 005.1 5.1l1.4-1.4",
+    "back": "M19 12H5M11 6l-6 6 6 6",
+    "video": "M3.5 6.5h12v11h-12zM15.5 10.5l5-3v9l-5-3z",
+    "audio": "M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4 4 0 010 6M18 6.5a7.5 7.5 0 010 11",
+    "trash": "M4.5 6.5h15M9 6.5V4h6v2.5M6.5 6.5l1 13.5h9l1-13.5M10 10v6.5M14 10v6.5",
+    "warning": "M12 4L3 19.5h18zM12 10v4.5M12 17v.2",
+    "music": "M9 17.5V5.5l9.5-2v12M9 17.5a2.5 2.5 0 11-5 0 2.5 2.5 0 015 0zM18.5 15.5a2.5 2.5 0 11-5 0 2.5 2.5 0 015 0z",
+    "list": "M8.5 6.5h11M8.5 12h11M8.5 17.5h11M4.5 6.5h.2M4.5 12h.2M4.5 17.5h.2",
+    "lock": "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 017 0v3",
+    "info": "M12 3.8a8.2 8.2 0 100 16.4 8.2 8.2 0 000-16.4zM12 11v5M12 8v.2",
+    "sync": "M4.5 11a7.6 7.6 0 0113-4.3L19.5 9M19.5 4.5V9H15M19.5 13a7.6 7.6 0 01-13 4.3L4.5 15M4.5 19.5V15H9",
+    "file": "M6 3.5h8l4.5 4.5v12.5H6zM14 3.5V8h4.5",
+    "share": "M12 15.5V4M7.5 8L12 3.5 16.5 8M5.5 13v7h13v-7",
+    "compress": "M19.5 4.5L14 10M14 5v5h5M4.5 19.5L10 14M5 14h5v5",
+}
+
 _icon_font_cache = {}
 
 
@@ -41,11 +72,21 @@ def has_icon_font():
     return _icon_font(16) is not None
 
 
+def _line_icon(name, color, px):
+    import resvg_py
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{px}" height="{px}" viewBox="2.4 2.4 19.2 19.2" fill="none" '
+           f'stroke="{color}" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="{LINES[name]}"/></svg>')
+    return Image.open(io.BytesIO(bytes(resvg_py.svg_to_bytes(svg_string=svg)))).convert("RGBA")
+
+
 def icon(name, color, size=16, scale=3):
     px = size * scale
     font = _icon_font(px)
     if font is None:
-        return None
+        try:
+            return _line_icon(name, color if color.startswith("#") else "#ffffff", px)
+        except Exception:
+            return None
     img = Image.new("RGBA", (px, px), (0, 0, 0, 0))
     ImageDraw.Draw(img).text((px / 2, px / 2), GLYPHS[name], font=font, fill=color, anchor="mm")
     return img
@@ -66,8 +107,8 @@ def blank(width=1, height=1):
 
 
 def _text_font(size, bold=True):
-    names = ("segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf") if bold else \
-            ("segoeui.ttf", "arial.ttf", "DejaVuSans.ttf")
+    names = ("segoeuib.ttf", "arialbd.ttf", "Arial Bold.ttf", "DejaVuSans-Bold.ttf") if bold else \
+            ("segoeui.ttf", "arial.ttf", "Arial.ttf", "DejaVuSans.ttf")
     for name in names:
         try:
             return ImageFont.truetype(name, size)
@@ -241,8 +282,8 @@ def badge(color, letter=None, glyph=None, size=96, ink=None, site=None):
     if mark:
         off = (size - mark.width) // 2
         img.paste(Image.new("RGBA", mark.size, ink), (off, off), mark)
-    elif glyph and _icon_font(int(size * 0.5)):
-        draw.text((size / 2, size / 2), GLYPHS[glyph], font=_icon_font(int(size * 0.5)), fill=ink, anchor="mm")
+    elif glyph and (mark := icon(glyph, ink, int(size * 0.5), 1)):
+        img.paste(mark, ((size - mark.width) // 2, (size - mark.height) // 2), mark)
     else:
         draw.text((size / 2, size / 2 + size * 0.02), letter or "?", font=_text_font(int(size * 0.5)),
                   fill=ink, anchor="mm")
@@ -301,9 +342,9 @@ def _rounded_triangle(draw, corners, radius):
         draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=255)
 
 
-def _draw_logo(S):
+def _draw_logo(S, shape=None, zoom=1.0):
     k = S / 1024  # shapes are on a 1024 grid
-    shape = _squircle(S)
+    shape = shape or _squircle(S)
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     img.paste(_diagonal_gradient(S, LOGO_COLORS), (0, 0), shape)
 
@@ -313,13 +354,14 @@ def _draw_logo(S):
     img = Image.alpha_composite(img, light)
 
     def at(*points):
-        return [(x * k, y * k) for x, y in points]
+        return [((512 + (x - 512) * zoom) * k, (512 + (y - 512) * zoom) * k) for x, y in points]
 
     mark = Image.new("L", (S, S), 0)
     draw = ImageDraw.Draw(mark)
-    _stroke(draw, at((512, 214), (512, 470)), round(104 * k))                           # stem
-    _rounded_triangle(draw, at((320, 428), (704, 428), (512, 664)), round(44 * k))      # play-shaped head
-    _stroke(draw, at((264, 640), (264, 788), (760, 788), (760, 640)), round(96 * k))    # tray
+    z = k * zoom
+    _stroke(draw, at((512, 214), (512, 470)), round(104 * z))                           # stem
+    _rounded_triangle(draw, at((320, 428), (704, 428), (512, 664)), round(44 * z))      # play-shaped head
+    _stroke(draw, at((264, 640), (264, 788), (760, 788), (760, 640)), round(96 * z))    # tray
 
     shadow = Image.new("L", (S, S), 0)
     shadow.paste(mark, (0, round(24 * k)))
@@ -340,6 +382,20 @@ def logo(size=96):
     if size not in _logo_cache:
         _logo_cache[size] = _logo_cache[canvas].resize((size, size), Image.Resampling.LANCZOS)
     return _logo_cache[size]
+
+
+def write_phone_icons(android, apple):
+    # phones cut the corners themselves. android only shows the middle two thirds
+    _draw_logo(1024, Image.new("L", (1024, 1024), 255)).convert("RGB").save(apple)
+    _draw_logo(1296, Image.new("L", (1296, 1296), 255), 0.62).convert("RGB").resize((432, 432), Image.Resampling.LANCZOS).save(android)
+
+
+def write_icns(path):
+    # mac icons have some air around them
+    big = Image.new("RGBA", (1024, 1024), (0, 0, 0, 0))
+    big.paste(logo(824), (100, 100))
+    big.save(path, format="ICNS")
+    return path
 
 
 def write_ico(path):

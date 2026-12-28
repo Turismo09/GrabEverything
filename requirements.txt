@@ -7,6 +7,6 @@ pillow-heif
 pypdfium2
 resvg-py
 openpyxl
-pikepdf
+pikepdf; sys_platform != "darwin" or platform_machine == "arm64"
 py7zr
 comtypes; sys_platform == "win32"

@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Grab</title>
+<link rel="stylesheet" href="app.css">
+<body>
+<header>
+  <img src="logo.png" alt="" width="36" height="36"><h1>Grab</h1>
+  <button class="round" id="gear" aria-label="Settings" data-icon="settings"></button>
+</header>
+
+<main>
+  <section id="download">
+    <form class="bar" id="linkform">
+      <input id="link" type="url" inputmode="url" enterkeyhint="go" placeholder="Paste a link" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <button type="button" class="round" id="wipe" aria-label="Clear" data-icon="close" hidden></button>
+      <button type="button" class="soft" id="paste" data-icon="paste">Paste</button>
+    </form>
+    <div class="card" id="linkcard" hidden></div>
+  </section>
+  <section id="convert" hidden>
+    <label class="pick"><input type="file" multiple><i data-icon="file"></i><b>Choose files</b><span>Videos, music, pictures, documents, archives</span></label>
+    <div class="card" hidden></div>
+  </section>
+  <section id="compress" hidden>
+    <label class="pick"><input type="file" multiple><i data-icon="compress"></i><b>Choose files</b><span>Any file works. Videos, music and pictures shrink the most</span></label>
+    <div class="card" hidden></div>
+  </section>
+
+  <div class="listhead"><h2>Files</h2><button class="plain" id="clear">Clear finished</button></div>
+  <div id="list"></div>
+  <p id="empty">Nothing here yet</p>
+</main>
+
+<nav>
+  <button data-tab="download" data-icon="download">Download</button>
+  <button data-tab="convert" data-icon="sync">Convert</button>
+  <button data-tab="compress" data-icon="compress">Compress</button>
+</nav>
+
+<dialog id="settings">
+  <div class="sheethead"><h2>Settings</h2><button class="round" id="shut" aria-label="Close" data-icon="close"></button></div>
+  <h3>Downloads at once</h3>
+  <div class="seg" id="parallel"><button>1</button><button>2</button><button>3</button></div>
+  <h3>Files go to</h3><p id="where"></p>
+  <h3>yt-dlp</h3><p id="ytdlp"></p>
+  <button class="soft wide" id="update" data-icon="sync">Update yt-dlp</button>
+  <p class="faint">If downloads stop working, updating this usually fixes it.</p>
+  <p class="faint" id="version"></p>
+</dialog>
+<div id="toast" role="status"></div>
+<iframe id="box" src="box.html" sandbox="allow-scripts" hidden></iframe>
+<script src="app.js"></script>

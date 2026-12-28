@@ -1,0 +1,16 @@
+<!doctype html>
+<script>
+// runs youtube's code, in a worker so the app doesn't freeze
+addEventListener("message", e => {
+  const { id, code } = e.data
+  let done = false
+  const reply = (out, error) => { if (!done) { done = true; parent.postMessage({ id, out, error }, "*") } }
+  const url = URL.createObjectURL(new Blob(["self.console = { log: x => self.postMessage(x) };\n", code], { type: "text/javascript" }))
+  const worker = new Worker(url)
+  const stop = () => { worker.terminate(); URL.revokeObjectURL(url) }
+  worker.onmessage = m => { reply(String(m.data)); stop() }
+  worker.onerror = m => { reply(null, m.message || "The solver crashed"); stop() }
+  setTimeout(() => { reply(null, "The solver took too long"); stop() }, 80000)
+})
+parent.postMessage({ ready: true }, "*")
+</script>

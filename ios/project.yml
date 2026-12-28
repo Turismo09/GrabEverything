@@ -1,0 +1,72 @@
+# xcodegen turns this into an xcode project: cd ios && sh get.sh && xcodegen
+name: Grab
+options:
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+targets:
+  Grab:
+    type: application
+    platform: iOS
+    sources:
+      - path: Grab
+    dependencies:
+      - framework: Python.xcframework
+        embed: true
+    info:
+      path: Grab/Info.plist
+      properties:
+        CFBundleDisplayName: Grab
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
+        LSSupportsOpeningDocumentsInPlace: true
+        UIFileSharingEnabled: true
+        NSPhotoLibraryAddUsageDescription: Saves videos and pictures to Photos when you ask for it.
+        NSCameraUsageDescription: Only when you pick Take Photo while choosing files.
+        NSMicrophoneUsageDescription: Only when you pick Take Video while choosing files.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        UILaunchScreen:
+          UIColorName: back
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UIUserInterfaceStyle: Dark
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - UISceneConfigurationName: Default
+                UISceneDelegateClassName: Scene
+        CFBundleURLTypes:
+          - CFBundleURLName: grab
+            CFBundleURLSchemes: [grab]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.turismo09.grab
+        MARKETING_VERSION: "0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CLANG_ENABLE_OBJC_ARC: true
+        CLANG_ENABLE_MODULES: true
+        CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER: false
+        CLANG_ALLOW_NON_MODULAR_INCLUDES_IN_FRAMEWORK_MODULES: true
+        ENABLE_USER_SCRIPT_SANDBOXING: false
+        ENABLE_TESTABILITY: true
+        ENABLE_BITCODE: false
+        FRAMEWORK_SEARCH_PATHS: $(PROJECT_DIR)
+        HEADER_SEARCH_PATHS: '"$(BUILT_PRODUCTS_DIR)/Python.framework/Headers"'
+        OTHER_LDFLAGS: -framework UIKit -framework WebKit -framework AVFoundation -framework QuickLook -framework CoreMedia -framework VideoToolbox
+    postBuildScripts:
+      - name: Python and Grab's own files
+        basedOnDependencyAnalysis: false
+        shell: /bin/bash
+        script: |
+          set -e
+          if [ "$EFFECTIVE_PLATFORM_NAME" = "-iphonesimulator" ]; then KIND=iphonesimulator; else KIND=iphoneos; fi
+          rsync -a --delete "$PROJECT_DIR/packages.$KIND/" "$CODESIGNING_FOLDER_PATH/app_packages/"
+          rsync -a --delete "$PROJECT_DIR/app/" "$CODESIGNING_FOLDER_PATH/app/"
+          export EXPANDED_CODE_SIGN_IDENTITY="${EXPANDED_CODE_SIGN_IDENTITY:--}"  # not signed, sideloading does that
+          source "$PROJECT_DIR/Python.xcframework/build/utils.sh"
+          install_python Python.xcframework app app_packages

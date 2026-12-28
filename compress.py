@@ -3,6 +3,7 @@
 
 import bz2
 import gzip
+import importlib.util
 import io
 import lzma
 import os
@@ -16,7 +17,9 @@ from typing import NamedTuple
 
 from PIL import Image, ImageOps, ImageSequence
 
+import convert
 from convert import ConvertError, FileJob, _open_image, _tar_time, stem_of
+from engine import human_size
 
 
 class Method(NamedTuple):
@@ -57,9 +60,28 @@ ARCHIVE = [
     Method("tar.bz2", "TAR.BZ2", "older, slow", False),
     Method("tar.gz", "TAR.GZ", "older, fast", False),
 ]
+def _have(module):
+    try:
+        return importlib.util.find_spec(module) is not None
+    except ImportError:
+        return False
+
+
+if not _have("py7zr"):  # these two don't exist for every system
+    ARCHIVE = [m for m in ARCHIVE if m.key != "7z"]
+if not _have("compression.zstd") and not _have("backports.zstd"):
+    ARCHIVE = [m for m in ARCHIVE if m.key != "tar.zst"]
 AUTO = Method("auto", "Automatic", "keeps the type when it can")
 PACKS = {m.key for m in ARCHIVE}
 OFFICE = {"docx", "xlsx", "pptx", "odt", "ods", "odp", "epub"}
+
+
+def leave_out(encoders):
+    # same as in convert.py, call that one first
+    global VIDEO, AUDIO, IMAGE, MOVING
+    VIDEO = [m for m in VIDEO if CODECS[m.key].split()[1] in encoders]
+    AUDIO = [m for m in AUDIO if AUDIO_CODECS.get(m.key, m.key) in encoders]
+    IMAGE, MOVING = ([m for m in group if m.key not in convert.UNABLE] for group in (IMAGE, MOVING))
 
 
 def kind_of(info):
@@ -80,6 +102,8 @@ def kind_of(info):
 
 def _methods(info):
     kind = kind_of(info)
+    if kind == "pdf" and not _have("pikepdf"):
+        return ARCHIVE
     if kind in ("pdf", "office"):
         return [Method(kind, info.ext.upper(), "shrinks the pictures inside, text stays sharp")] + ARCHIVE
     if kind == "animation":
@@ -94,7 +118,7 @@ def best_method(info):
     if kind == "image" and info.clear:
         return "webp"
     if kind == "archive":
-        return "7z" if info.ext != "tar.xz" else "tar.xz"
+        return "7z" if "7z" in keys and info.ext != "tar.xz" else "tar.xz"
     return keys[0]
 
 
@@ -617,7 +641,7 @@ class CompressJob(FileJob):
             if not os.path.isfile(info.path):
                 raise ConvertError(f"{info.name} is gone.")
         self.emit("stage", {"text": self.doing})
-        folder = os.path.basename(os.path.dirname(first.path)) or "files"
+        folder = self.beside and os.path.basename(os.path.dirname(first.path)) or "files"
         every, self.infos = self.infos, self.infos[:1]
         try:
             self._name = lambda info: (folder, self.method)
@@ -815,3 +839,44 @@ def lowest(info, method):
     if method in AUDIO_CODECS and kind_of(info) == "audio":
         return int(audio_rate(0, method) * 1000 / 8 * info.duration * 1.02)
     return 0
+
+
+class Preview(NamedTuple):
+    size: str
+    saved: str
+    note: str
+    careful: bool = False
+    ok: bool = True
+    at: float = None  # where the slider goes
+
+
+def preview(infos, method, percent, limit, level):
+    total = sum(i.size for i in infos)
+    if not method.aims:
+        speed = "Fastest" if level == 1 else "Smallest" if level == 9 else f"Level {level} of 9"
+        packed = {"video", "audio", "image", "animation", "pdf", "office"}
+        text = "Nothing gets lost" + (", all in one file" if len(infos) > 1 else "")
+        if method.key in PACKS and all(kind_of(i) in packed and i.ext not in ("wav", "bmp") for i in infos):
+            text += ", but it won't shrink much"
+        return Preview(human_size(total), speed, text, at=level)
+    if limit == 0:
+        return Preview(human_size(total), "", "Type a size, like 10", ok=False)
+
+    def aim(info):
+        want = min(limit, info.size) if limit else info.size * (1 - percent / 100)
+        key = best_method(info) if method.key == "auto" else method.key
+        return max(int(want), min(lowest(info, key), info.size)), int(want)
+    targets = [aim(i) for i in infos]
+    after = sum(t for t, _ in targets)
+    saved = round((1 - after / total) * 100)
+    at = min(max(saved if limit else percent, 10), 95)
+    if limit and all(i.size <= limit for i in infos):
+        return Preview(human_size(total), "", "Already under that", ok=False, at=at)
+    sizes, saved = f"{human_size(total)}  →  {human_size(after)}", f"{saved}% smaller"
+    if any(t > want for t, want in targets):
+        return Preview(sizes, saved, "Can't go lower than this", True, at=at)
+    if len(infos) > 1:
+        return Preview(sizes, saved, f"{len(infos)} files, each on its own", at=at)
+    text, rough = note(infos[0], method.key, targets[0][0])
+    text = f"{text}, will be rough" if rough else f"{method.text} · {text}" if text else method.text
+    return Preview(sizes, saved, text, rough, at=at)

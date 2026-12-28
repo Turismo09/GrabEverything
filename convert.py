@@ -334,7 +334,10 @@ pdf_lock = threading.Lock()  # pdfium can't do two things at once
 
 
 def _open_pdf(path):
-    import pypdfium2
+    try:
+        import pypdfium2
+    except ImportError:
+        raise ConvertError("PDFs only work on a computer.")
     try:
         return pypdfium2.PdfDocument(path)
     except pypdfium2.PdfiumError as e:
@@ -463,6 +466,28 @@ def find_libreoffice():
     return str(mac) if mac.is_file() else None
 
 
+UNABLE = set()  # types this device can't make, see leave_out
+
+
+def leave_out(encoders):
+    # phones come with less than a pc. encoders: the ones ffmpeg has
+    from PIL import features
+    for args in (VIDEO_ARGS, AUDIO_ARGS) if encoders else ():
+        for ext, line in args.items():
+            if any(c not in encoders for c in re.findall(r"-c:[va] (\w+)", line)):
+                UNABLE.add(ext)
+    try:
+        import pillow_heif  # noqa: F401
+    except ImportError:
+        UNABLE.add("heic")
+    UNABLE.update(ext for ext, name in (("avif", "avif"), ("webp", "webp"), ("jp2", "jpg_2000")) if not features.check(name))
+
+
+def ffmpeg_encoders(ffmpeg):
+    out = _run([ffmpeg, "-hide_banner", "-encoders"]).stdout.decode("utf-8", "replace")
+    return set(re.findall(r"^ [VAS][\w.]{5} (\S+)", out, re.M))
+
+
 def targets(info):
     if info.problem or not info.kind:
         return []
@@ -495,7 +520,7 @@ def targets(info):
         out = ["srt", "vtt", "ass", "ttml", "lrc", "txt"]
     else:
         out = ["zip", "tar", "tar.gz", "tar.bz2", "tar.xz"]
-    return [BY_EXT[e] for e in dict.fromkeys(out) if e != info.ext]
+    return [BY_EXT[e] for e in dict.fromkeys(out) if e != info.ext and e not in UNABLE]
 
 
 def common_targets(infos):
@@ -855,6 +880,7 @@ class FileJob(Job):
     # one job for one file or a whole batch. convert and compress both build on this
     noun = "File"
     doing = "Converting..."
+    beside = True  # save next to the original
 
     def __init__(self, events, infos, ffmpeg, spare_folder, **about):
         first = infos[0]
@@ -899,7 +925,7 @@ class FileJob(Job):
         else:
             self._progress(0)
         own = os.path.dirname(info.path)
-        self.folder = os.path.abspath(own if _can_write(own) else self.spare_folder)  # office wants backslashes
+        self.folder = os.path.abspath(own if self.beside and _can_write(own) else self.spare_folder)  # office wants backslashes
         stem, ext = self._name(info)
         # written under a temp name first, so a half finished file never looks done
         tmp = free_path(self.folder, f"{stem}{TEMP_TAG}{self.id}", ext)

@@ -24,7 +24,7 @@ import updater
 from spotify import QuietLogger, http_get
 
 APP_NAME = "Grab"
-VERSION = "2.3"
+VERSION = "2.4"
 
 SETTINGS_FILE = Path.home() / ".grab_settings.json"
 HISTORY_FILE = Path.home() / ".grab_history.json"
@@ -39,7 +39,9 @@ TIERS = [(4320, "8K"), (2160, "4K"), (1440, "1440p"), (1080, "1080p"), (720, "72
 TIER_HEIGHT = {label: height for height, label in TIERS}
 GENERIC_TIERS = ["Best", "1080p", "720p", "480p", "360p"]  # for playlists
 AUDIO_QUALITIES = {"320 kbps": 320, "192 kbps": 192, "128 kbps": 128}
-BROWSERS = ["No login", "Firefox", "Edge", "Brave", "Chrome", "Opera"]
+AUDIO_CHOICES = list(AUDIO_QUALITIES)
+SOUND = "MP3"  # iphones can't make those, see phone/apple.py
+BROWSERS = ["No login", "Firefox", "Edge", "Brave", "Chrome", "Opera"] + (["Safari"] if sys.platform == "darwin" else [])
 
 PLATFORMS = {
     "youtube": dict(name="YouTube", letter="Y", color="#ff3b3b",
@@ -109,8 +111,8 @@ def find_js_runtime():
         path = shutil.which(name)
         if path:
             return name, path
-    # fresh deno installs aren't on PATH until you log out/in
-    candidates = [Path.home() / ".deno" / "bin" / f"deno{exe}"]
+    # fresh deno installs aren't on PATH until you log out/in, and mac apps never see homebrew's
+    candidates = [Path.home() / ".deno" / "bin" / f"deno{exe}", Path("/opt/homebrew/bin/deno"), Path("/usr/local/bin/deno")]
     local = os.environ.get("LOCALAPPDATA")
     if local:
         candidates.append(Path(local) / "Microsoft" / "WinGet" / "Links" / f"deno{exe}")
@@ -121,6 +123,15 @@ def find_js_runtime():
         if candidate.is_file():
             return "deno", str(candidate)
     return None, None
+
+
+def deno_installer():
+    # the command that installs deno, or None if it has to be done by hand
+    if sys.platform == "win32":
+        return ["winget", "install", "-e", "--id", "DenoLand.Deno", "--accept-source-agreements",
+                "--accept-package-agreements"]
+    brew = shutil.which("brew") or next((b for b in ("/opt/homebrew/bin/brew", "/usr/local/bin/brew") if os.path.isfile(b)), None)
+    return [brew, "install", "deno"] if brew else None
 
 
 def ytdlp_version():
@@ -281,7 +292,84 @@ def _has_audio(f):
 def audio_size(duration, quality):
     if not duration:
         return None
-    return duration * AUDIO_QUALITIES.get(quality, 320) * 125
+    return duration * AUDIO_QUALITIES.get(quality, 130) * 125
+
+
+def describe(info, site):
+    # what the little label says, and the grey text under the title
+    kind, duration = info["_kind"], info.get("duration")
+    if kind == "video":
+        views = human_count(info.get("view_count"))
+        text = human_time(duration) if duration else ("Live" if info.get("is_live") else "Video")
+        meta = [info.get("channel") or info.get("uploader"), f"{views} views" if views else None,
+                human_date(info.get("upload_date"))]
+    elif kind == "playlist":
+        text, meta = f"Playlist · {info['_count']} videos", [info.get("uploader") or info.get("channel")]
+    elif kind == "spotify_track":
+        text, match = f"Song · {human_time(duration)}" if duration else "Song", info["_match"]
+        found = f"YouTube: {match.get('title')}"
+        if match.get("duration"):
+            found += f" ({human_time(match['duration'])})"
+        meta = [info["_spotify"].get("artist"), found]
+    else:
+        coll = info["_spotify"]
+        text, meta = f"{coll['kind'].title()} · {len(coll['tracks'])} songs", [coll.get("owner")]
+    return text, "  ·  ".join(m for m in meta if m)
+
+
+def audio_only(info, site):
+    return bool(PLATFORMS[site].get("audio_only") or info["_kind"].startswith("spotify"))
+
+
+def qualities(info, mode, settings):
+    # the choices, and which one to start on
+    if mode == AUDIO:
+        saved = settings["audio_quality"]
+        return AUDIO_CHOICES, saved if saved in AUDIO_CHOICES else AUDIO_CHOICES[0]
+    values = [t["label"] for t in info.get("_tiers") or []]
+    if values:
+        return values, pick_tier(values, settings["video_quality"])
+    return GENERIC_TIERS, settings["video_quality"] if settings["video_quality"] in GENERIC_TIERS else "Best"
+
+
+def size_text(info, mode, quality, ffmpeg=True):
+    kind, text = info["_kind"], SOUND if mode == AUDIO else "MP4"
+    if kind in ("playlist", "spotify_list"):
+        count = info.get("_count") or len((info.get("_spotify") or {}).get("tracks") or [])
+        noun = "songs" if kind == "spotify_list" else ("files" if mode == AUDIO else "videos")
+        text += f" · {count} {noun}"
+    elif mode == AUDIO:
+        size = audio_size(info.get("duration"), quality)
+        text += f" · about {human_size(size)}" if size else ""
+    else:
+        tier = next((t for t in info.get("_tiers") or [] if t["label"] == quality), None)
+        if tier and tier["size"]:
+            text += f" · about {human_size(tier['size'])}"
+        if tier and tier["codec"] and tier["codec"] != "H.264":
+            text += f" · {tier['codec']}"
+    return text if ffmpeg else text + " · no ffmpeg, lower quality"
+
+
+def make_job(events, url, site, info, thumb, mode, quality, folder, ffmpeg, js_runtime, browser=None):
+    kind = info["_kind"]
+    about = dict(title=info.get("title") or "Untitled", site=site, thumb=thumb, key=(url, mode, quality))
+    fmt = f"{SOUND} · {quality}" if mode == AUDIO else f"MP4 · {quality}"
+    if kind == "spotify_track":
+        meta = info["_spotify"]
+        name = f"{meta['artist']} - {meta['title']}" if meta.get("artist") else meta["title"]
+        opts = build_ydl_options(AUDIO, quality, folder, ffmpeg, js_runtime, filename=name, extras=False)
+        job = SpotifySongJob(events, meta, info["_yt_url"], opts, label=fmt, **{**about, "title": name})
+    elif kind == "spotify_list":
+        coll = info["_spotify"]
+        job = SpotifyListJob(events, coll, quality, folder, ffmpeg, js_runtime,
+                             label=f"{coll['kind'].title()} · {fmt}", **about)
+        job.noun = "Song"
+    else:
+        playlist = kind == "playlist"
+        opts = build_ydl_options(mode, quality, folder, ffmpeg, js_runtime, playlist=playlist, browser=browser)
+        job = YtdlpJob(events, url, opts, label=f"Playlist · {fmt}" if playlist else fmt, **about)
+        job.noun = "Video" if mode == VIDEO else "Item"
+    return job
 
 
 def pick_tier(labels, preferred):
@@ -372,7 +460,7 @@ def explain_error(err, js_runtime):
         return "YouTube wants a bot check, try again later.", False
     if not js_runtime[0] and ("format is not available" in low or "no video formats" in low
                               or "challenge" in low or "javascript" in low):
-        return "Needs Deno: winget install DenoLand.Deno, then restart Grab.", False
+        return "YouTube needs Deno. Get it from deno.com, then restart Grab.", False
     if "format is not available" in low:
         return "No usable format. Try updating yt-dlp in Settings.", False
     if "private video" in low:
@@ -622,6 +710,7 @@ class _Run:
 class Job:
     # events: ("job", id, kind, data). kind = progress/stage/done/cancelled/error. ui owns state
 
+    noun = "Item"
     _ids = itertools.count(1)
 
     def __init__(self, events, *, title, label, site, thumb=None, key=None):

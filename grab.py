@@ -15,6 +15,7 @@ import webbrowser
 from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
+from PIL import ImageTk
 
 import updater
 
@@ -24,13 +25,19 @@ import art  # noqa: E402
 import compress  # noqa: E402
 import convert  # noqa: E402
 import engine  # noqa: E402
-from engine import AUDIO, AUDIO_QUALITIES, BROWSERS, GENERIC_TIERS, PLATFORMS, VIDEO, human_size, human_time  # noqa: E402
+from engine import AUDIO, BROWSERS, PLATFORMS, VIDEO, human_size, human_time  # noqa: E402
 
 try:
     from tkinterdnd2 import DND_FILES, TkinterDnD
     DropBase = TkinterDnD.DnDWrapper
 except ImportError:
     TkinterDnD, DropBase = None, object
+
+if sys.platform == "linux" and getattr(sys, "frozen", False):
+    # the build points this at its own libraries, the browser or file manager can't start with that
+    os.environ.pop("LD_LIBRARY_PATH", None)
+    if "LD_LIBRARY_PATH_ORIG" in os.environ:
+        os.environ["LD_LIBRARY_PATH"] = os.environ.pop("LD_LIBRARY_PATH_ORIG")
 
 BG = "#0d0f14"
 SURFACE = "#151821"
@@ -50,6 +57,8 @@ BAD = "#ff6b6b"
 BAD_SOFT = "#3a1e25"
 
 PAD = 28
+MAC = sys.platform == "darwin"
+CTRL = "⌘" if MAC else "Ctrl+"
 
 
 class Fonts:
@@ -59,9 +68,9 @@ class Fonts:
         def first(*names):
             return next((n for n in names if n in families), None)
 
-        self.body = first("Segoe UI Variable Text", "Segoe UI")
+        self.body = first("Segoe UI Variable Text", "Segoe UI", "SF Pro Text", "Inter", "Ubuntu", "Cantarell", "Noto Sans", "DejaVu Sans")
         self.semibold = first("Segoe UI Variable Text Semibold", "Segoe UI Semibold")
-        self.display = first("Segoe UI Variable Display", "Segoe UI")
+        self.display = first("Segoe UI Variable Display", "Segoe UI", "SF Pro Display") or self.body
         self.cache = {}
 
     def __call__(self, size, weight="normal"):
@@ -662,53 +671,19 @@ class CompressPanel(FilePanel):
             self.limit = 0 if text else None  # 0: that's not a size
         self._refresh()
 
-    def _target(self, info):
-        want = min(self.limit, info.size) if self.limit else info.size * (1 - self.percent / 100)
-        key = compress.best_method(info) if self.method.key == "auto" else self.method.key
-        return max(int(want), min(compress.lowest(info, key), info.size)), int(want)
-
     def _refresh(self):
-        infos, method = self.infos, self.method
-        total = sum(i.size for i in infos)
+        method = self.method
+        now = compress.preview(self.infos, method, self.percent, self.limit, self.level)
         self.menu.set(method.name)
         steps = (10, 95, 85) if method.aims else (1, 9, 8)
         if self.slider.cget("to") != steps[1]:
             self.slider.configure(from_=steps[0], to=steps[1], number_of_steps=steps[2])
         self.under.grid() if method.aims else self.under.grid_remove()
-        if not method.aims:
-            self.slider.set(self.level)
-            self.size_lbl.configure(text=human_size(total))
-            speed = "Fastest" if self.level == 1 else "Smallest" if self.level == 9 else f"Level {self.level} of 9"
-            self.saved_lbl.configure(text=speed)
-            packed = {"video", "audio", "image", "animation", "pdf", "office"}
-            note = "Nothing gets lost" + (", all in one file" if len(infos) > 1 else "")
-            if method.key in compress.PACKS and all(compress.kind_of(i) in packed and i.ext not in ("wav", "bmp") for i in infos):
-                note += ", but it won't shrink much"
-            self._note(note)
-            return
-        if self.limit == 0:
-            self.size_lbl.configure(text=human_size(total))
-            self.saved_lbl.configure(text="")
-            self._note("Type a size, like 10", ok=False)
-            return
-        targets = [self._target(i) for i in infos]
-        after = sum(t for t, _ in targets)
-        saved = round((1 - after / total) * 100)
-        self.slider.set(min(max(saved if self.limit else self.percent, 10), 95))
-        self.size_lbl.configure(text=f"{human_size(total)}  →  {human_size(after)}")
-        self.saved_lbl.configure(text=f"{saved}% smaller")
-        if self.limit and all(i.size <= self.limit for i in infos):
-            self.size_lbl.configure(text=human_size(total))
-            self.saved_lbl.configure(text="")
-            self._note("Already under that", ok=False)
-        elif any(t > want for t, want in targets):
-            self._note("Can't go lower than this", WARN)
-        elif len(infos) > 1:
-            self._note(f"{len(infos)} files, each on its own")
-        else:
-            text, rough = compress.note(infos[0], method.key, targets[0][0])
-            self._note(f"{text}, will be rough" if rough else f"{method.text} · {text}" if text else method.text,
-                       WARN if rough else MUTED)
+        if now.at is not None:
+            self.slider.set(now.at)
+        self.size_lbl.configure(text=now.size)
+        self.saved_lbl.configure(text=now.saved)
+        self._note(now.note, WARN if now.careful else MUTED, now.ok)
 
     def _note(self, text, color=MUTED, ok=True):
         self.note_lbl.configure(text=text[:1].upper() + text[1:], text_color=color)
@@ -802,6 +777,11 @@ class App(ctk.CTk, DropBase):
         return event.action
 
     def _set_icon(self):
+        if sys.platform != "win32":  # .ico only works on windows. macs use the one in the app
+            if not MAC:
+                self._window_icon = ImageTk.PhotoImage(art.logo(128))
+                self.iconphoto(True, self._window_icon)
+            return
         try:
             path = os.path.join(tempfile.gettempdir(), f"grab_icon_{engine.VERSION}.ico")
             if not os.path.exists(path):
@@ -1237,8 +1217,8 @@ class App(ctk.CTk, DropBase):
         files = self.tool in self.panels
         self.saving_lbl.configure(text="Saves next to the original" if files else "Saving to")
         self.folder_link.grid_remove() if files else self.folder_link.grid()
-        self.keys_lbl.configure(text=f"Ctrl+O choose · Enter {self.tool} · Esc clear" if files else
-                                "Ctrl+V paste · Enter download · Esc clear")
+        self.keys_lbl.configure(text=f"{CTRL}O choose · Enter {self.tool} · Esc clear" if files else
+                                f"{CTRL}V paste · Enter download · Esc clear")
         self.folder_link.configure(text=engine.short_path(self.settings["folder"], 60))
         browser = self.settings["browser"]
         if browser == "No login" or files:
@@ -1441,39 +1421,18 @@ class App(ctk.CTk, DropBase):
 
     def _show_info(self):
         info, site_key = self.info, self.site
-        site, kind = PLATFORMS[site_key], info["_kind"]
+        kind = info["_kind"]
 
         img = art.fit_thumb(self.thumb_raw, art.PREVIEW_SIZE) if self.thumb_raw is not None else None
         self.thumb_img = ctk.CTkImage(img, size=art.PREVIEW_SIZE) if img else self.placeholder_img
         self.thumb_lbl.configure(image=self.thumb_img)
         self._set_site_chip(self.chip_site, site_key)
 
-        duration = info.get("duration")
-        meta = []
-        if kind == "video":
-            kind_text = human_time(duration) if duration else ("Live" if info.get("is_live") else "Video")
-            views = engine.human_count(info.get("view_count"))
-            meta = [info.get("channel") or info.get("uploader"), f"{views} views" if views else None,
-                    engine.human_date(info.get("upload_date"))]
-        elif kind == "playlist":
-            kind_text = f"Playlist · {info['_count']} videos"
-            meta = [info.get("uploader") or info.get("channel")]
-        elif kind == "spotify_track":
-            kind_text = f"Song · {human_time(duration)}" if duration else "Song"
-            match = info["_match"]
-            found = f"YouTube: {match.get('title')}"
-            if match.get("duration"):
-                found += f" ({human_time(match['duration'])})"
-            meta = [info["_spotify"].get("artist"), found]
-        else:
-            coll = info["_spotify"]
-            kind_text = f"{coll['kind'].title()} · {len(coll['tracks'])} songs"
-            meta = [coll.get("owner")]
+        kind_text, self.info_meta = engine.describe(info, site_key)
         self.chip_kind.configure(text=kind_text)
         self.info_title = info.get("title") or "Untitled"
-        self.info_meta = "  ·  ".join(m for m in meta if m)
 
-        audio_only = site.get("audio_only") or kind.startswith("spotify")
+        audio_only = engine.audio_only(info, site_key)
         mode = AUDIO if audio_only else self.settings["mode"]
         self.mode_seg.configure(state="normal")
         self.mode_seg.set("Audio" if mode == AUDIO else "Video")
@@ -1490,41 +1449,13 @@ class App(ctk.CTk, DropBase):
         return AUDIO if self.mode_seg.get() == "Audio" else VIDEO
 
     def _refresh_quality(self):
-        if self._mode() == AUDIO:
-            values, current = list(AUDIO_QUALITIES), self.settings["audio_quality"]
-        else:
-            tiers = self.info.get("_tiers") or []
-            if tiers:
-                values = [t["label"] for t in tiers]
-                current = engine.pick_tier(values, self.settings["video_quality"])
-            else:
-                values = GENERIC_TIERS
-                current = self.settings["video_quality"] if self.settings["video_quality"] in values else "Best"
+        values, current = engine.qualities(self.info, self._mode(), self.settings)
         self.quality_seg.configure(values=values)
         self.quality_seg.set(current)
         self._refresh_size()
 
     def _refresh_size(self):
-        info, kind = self.info, self.info["_kind"]
-        mode, quality = self._mode(), self.quality_seg.get()
-        fmt = "MP3" if mode == AUDIO else "MP4"
-        if kind in ("playlist", "spotify_list"):
-            count = info.get("_count") or len((info.get("_spotify") or {}).get("tracks") or [])
-            noun = "songs" if kind == "spotify_list" else ("files" if mode == AUDIO else "videos")
-            text = f"{fmt} · {count} {noun}"
-        elif mode == AUDIO:
-            size = engine.audio_size(info.get("duration"), quality)
-            text = fmt + (f" · about {human_size(size)}" if size else "")
-        else:
-            tier = next((t for t in info.get("_tiers") or [] if t["label"] == quality), None)
-            text = fmt
-            if tier and tier["size"]:
-                text += f" · about {human_size(tier['size'])}"
-            if tier and tier["codec"] and tier["codec"] != "H.264":
-                text += f" · {tier['codec']}"
-        if not self.ffmpeg:
-            text += " · no ffmpeg, lower quality"
-        self.size_lbl.configure(text=text)
+        self.size_lbl.configure(text=engine.size_text(self.info, self._mode(), self.quality_seg.get(), self.ffmpeg))
 
     def _on_mode(self, value):
         self.settings["mode"] = AUDIO if value == "Audio" else VIDEO
@@ -1539,36 +1470,12 @@ class App(ctk.CTk, DropBase):
     def _start_download(self):
         if not self.info or self.view != "info":
             return
-        info, kind = self.info, self.info["_kind"]
-        mode, quality, folder = self._mode(), self.quality_seg.get(), self.settings["folder"]
-        key = (self.fetched_url, mode, quality)
-        if any(getattr(i, "key", None) == key and i.state in ("queued", "running") for i in self.items.values()):
+        mode, quality = self._mode(), self.quality_seg.get()
+        job = engine.make_job(self.events, self.fetched_url, self.site, self.info, self.thumb_raw, mode, quality,
+                              self.settings["folder"], self.ffmpeg, self.js_runtime, self._browser_for(self.site))
+        if any(getattr(i, "key", None) == job.key and i.state in ("queued", "running") for i in self.items.values()):
             self._flash_go("Already added", "info")
             return
-        common = dict(title=info.get("title") or "Untitled", site=self.site, thumb=self.thumb_raw, key=key)
-        fmt = f"MP3 · {quality}" if mode == AUDIO else f"MP4 · {quality}"
-
-        if kind == "spotify_track":
-            meta = info["_spotify"]
-            name = f"{meta['artist']} - {meta['title']}" if meta.get("artist") else meta["title"]
-            opts = engine.build_ydl_options(AUDIO, quality, folder, self.ffmpeg, self.js_runtime,
-                                            filename=name, extras=False)
-            common["title"] = name
-            job = engine.SpotifySongJob(self.events, meta, info["_yt_url"], opts, label=fmt, **common)
-        elif kind == "spotify_list":
-            coll = info["_spotify"]
-            job = engine.SpotifyListJob(self.events, coll, quality, folder, self.ffmpeg, self.js_runtime,
-                                        label=f"{coll['kind'].title()} · {fmt}", **common)
-            job.noun = "Song"
-        else:
-            playlist = kind == "playlist"
-            opts = engine.build_ydl_options(mode, quality, folder, self.ffmpeg, self.js_runtime,
-                                            playlist=playlist, browser=self._browser_for(self.site))
-            job = engine.YtdlpJob(self.events, self.fetched_url, opts,
-                                  label=f"Playlist · {fmt}" if playlist else fmt, **common)
-            job.noun = "Video" if mode == VIDEO else "Item"
-        if not hasattr(job, "noun"):
-            job.noun = "Item"
         self._add_job(job)
         self._flash_go("Added")
 
@@ -1784,17 +1691,19 @@ class App(ctk.CTk, DropBase):
         engine.save_settings(self.settings)
 
     def _install_deno(self):
+        command = engine.deno_installer()
+        if not command:
+            self._on_deno_installed(None)
+            return
         if not messagebox.askyesno("Install Deno", "YouTube needs Deno for most formats.\n"
-                                   "Install it now with winget?", parent=self):
+                                   f"Install it now with {os.path.basename(command[0])}?", parent=self):
             return
         if self.deno_pill:
             self.deno_pill.configure(text=" Installing Deno...", state="disabled")
 
         def work():
             try:
-                subprocess.run(["winget", "install", "-e", "--id", "DenoLand.Deno", "--accept-source-agreements",
-                                "--accept-package-agreements"],
-                               creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+                subprocess.run(command, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
             except OSError:
                 self.events.put(("deno", None))
                 return
@@ -1812,17 +1721,18 @@ class App(ctk.CTk, DropBase):
             return
         if self.deno_pill:
             self.deno_pill.configure(text=" Install Deno", state="normal")
-        if runtime is None and messagebox.askyesno(  # no winget
-                "Install Deno", "winget isn't available. Open the Deno download page?", parent=self):
+        if runtime is None and messagebox.askyesno(  # no winget or homebrew
+                "Install Deno", "YouTube needs Deno, and this one you have to install yourself.\n"
+                "Open the Deno download page?", parent=self):
             webbrowser.open("https://docs.deno.com/runtime/getting_started/installation/")
 
     def _bind_keys(self):
         self.url_entry.bind("<KeyRelease>", self._on_key)
         self.url_entry.bind("<Return>", self._on_enter)
-        self.bind("<Control-v>", self._on_ctrl_v)
-        self.bind("<Control-V>", self._on_ctrl_v)
-        self.bind("<Control-o>", self._on_ctrl_o)
-        self.bind("<Control-O>", self._on_ctrl_o)
+        ctrl = "Command" if MAC else "Control"
+        for key, command in (("v", self._on_ctrl_v), ("o", self._on_ctrl_o)):
+            self.bind(f"<{ctrl}-{key}>", command)
+            self.bind(f"<{ctrl}-{key.upper()}>", command)
         self.bind("<Escape>", self._on_escape)
         self.bind("<Return>", lambda _e: self._panel() and self._panel().start())
         self.bind("<Key>", lambda e: self._panel() and self._panel().type_ahead(e))
@@ -1894,6 +1804,9 @@ def main():
         except Exception:
             pass
     ctk.set_appearance_mode("dark")
+    if "--test" in sys.argv:
+        import check
+        sys.exit(check.run(App))
     try:
         app = App()
         files = [a for a in sys.argv[1:] if os.path.exists(a)]  # dropped on the exe

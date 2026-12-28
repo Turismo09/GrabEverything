@@ -1,5 +1,5 @@
 # yt-dlp updates for the exe build (there's no pip inside the exe).
-# new versions get unpacked into %LOCALAPPDATA%\Grab\yt-dlp\<version> and go first on sys.path at startup.
+# new versions get unpacked into Grab's folder in appdata and go first on sys.path at startup.
 # running from source, pip does the updating instead (see engine.update_ytdlp)
 
 import hashlib
@@ -14,7 +14,13 @@ import zipfile
 from pathlib import Path
 
 FROZEN = getattr(sys, "frozen", False)
-LIB = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Grab" / "yt-dlp"
+if sys.platform == "win32":
+    DATA = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Grab"
+elif sys.platform == "darwin":
+    DATA = Path.home() / "Library" / "Application Support" / "Grab"
+else:
+    DATA = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "Grab"
+LIB = DATA / "yt-dlp"
 HEADERS = {"User-Agent": "Grab"}
 
 

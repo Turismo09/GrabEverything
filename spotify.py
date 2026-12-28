@@ -231,7 +231,23 @@ def find_on_youtube(meta, js_runtime):
     return f"https://www.youtube.com/watch?v={best['id']}", best
 
 
+def _tag_m4a(path, meta, album, track_number):
+    from mutagen.mp4 import MP4, MP4Cover
+    song = MP4(path)
+    for key, value in (("\xa9nam", meta["title"]), ("\xa9ART", meta.get("artist")), ("\xa9alb", album)):
+        if value:
+            song[key] = [value]
+    if track_number:
+        song["trkn"] = [(track_number, 0)]
+    if meta.get("cover"):
+        png = meta["cover"][:4] == b"\x89PNG"
+        song["covr"] = [MP4Cover(meta["cover"], MP4Cover.FORMAT_PNG if png else MP4Cover.FORMAT_JPEG)]
+    song.save()
+
+
 def tag_mp3(path, meta, album=None, track_number=None):
+    if path and path.lower().endswith(".m4a"):  # no ffmpeg, so it never became an mp3
+        return _tag_m4a(path, meta, album, track_number)
     if not path or not path.lower().endswith(".mp3"):
         return
     from mutagen.id3 import APIC, ID3, TALB, TIT2, TPE1, TRCK, ID3NoHeaderError

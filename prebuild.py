@@ -1,4 +1,4 @@
-# makes the icon, version info and yt-dlp version file for build.bat
+# makes the icons, version info and yt-dlp version file for the builds
 from pathlib import Path
 
 import art
@@ -7,6 +7,7 @@ import engine
 out = Path("build")
 out.mkdir(exist_ok=True)
 art.write_ico(str(out / "grab.ico"))
+art.write_icns(str(out / "grab.icns"))
 (out / "ytdlp.txt").write_text(engine.ytdlp_version())
 
 nums = tuple(int(x) for x in engine.VERSION.split("."))
