@@ -35,15 +35,18 @@ const boxReady = new Promise(r => ready = r)
 async function solve(id) {
   if (solving.has(id)) return
   solving.add(id)
-  const code = await (await fetch("solve/" + id)).text()
-  await boxReady
-  box.contentWindow.postMessage({ id, code }, "*")
+  try {
+    const code = await (await fetch("solve/" + id)).text()
+    await boxReady
+    box.contentWindow.postMessage({ id, code }, "*")
+  } catch { solving.delete(id) }  // comes up again with the next state
 }
 addEventListener("message", e => {
   if (e.source !== box.contentWindow) return
   if (e.data.ready) return ready()
   if (solving.has(e.data.id)) call("answer", { id: e.data.id, out: e.data.out, error: e.data.error })
 })
+box.src = "box.html"  // not in the html, it could be ready before anything listens
 
 // --- small stuff
 

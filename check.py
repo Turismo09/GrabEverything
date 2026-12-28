@@ -98,7 +98,19 @@ def run_phone():
         w.setparams((1, 2, 44100, 0, "NONE", ""))
         w.writeframes(bytes(range(256)) * 700)
     given = app.home / "test-clip.mp4"
-    attempt("solver", lambda: solver.run("console.log(JSON.stringify([1, 2, 3].map(x => x * 2)))"))
+    asked, get = [], phone.Handler._get
+
+    def _get(self):
+        asked.append(self.path.split("/", 2)[-1])
+        get(self)
+
+    def solve():
+        try:
+            return solver.run("console.log(JSON.stringify([1, 2, 3].map(x => x * 2)))")
+        except Exception as e:
+            raise RuntimeError(f"{e} The page asked for: {' '.join(asked[-15:]) or 'nothing'}")
+    phone.Handler._get = _get
+    attempt("solver", solve)
     attempt("https", lambda: f"{len(engine.http_get('https://pypi.org/pypi/yt-dlp/json', binary=True)[0])} bytes")
     if given.is_file():
         shutil.copy(given, clip)
