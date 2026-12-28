@@ -80,6 +80,4 @@ chaquopy {
 
 tasks.matching { it.name.endsWith("PythonSources") }.configureEach { dependsOn(python) }
 
-dependencies {
-    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
-}
+if (!file("src/main/jniLibs").exists()) throw GradleException("run android/get.py first, it gets ffmpeg")

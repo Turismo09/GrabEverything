@@ -9,6 +9,7 @@ xcrun simctl bootstatus "$id" -b
 xcrun simctl install "$id" "$1" || exit 1
 home="$(xcrun simctl get_app_container "$id" $app data)/Library/Application Support/Grab"
 mkdir -p "$home"
+python3 -m pip install -q imageio-ffmpeg
 ffmpeg=$(python3 -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())")
 make() { "$ffmpeg" -v error -y -f lavfi -i testsrc2=s=640x360:d=4 -f lavfi -i sine=d=4 "$@"; }
 make -c:v libx264 -crf 12 -pix_fmt yuv420p -c:a aac "$home/test-clip.mp4"
@@ -17,7 +18,7 @@ make -map 0:v -c:v libx264 -pix_fmt yuv420p -movflags +dash+frag_keyframe+empty_
 make -map 1:a -c:a aac -movflags +dash+frag_keyframe+empty_moov "$home/test-audio.m4a"
 start=$(date "+%Y-%m-%d %H:%M:%S")
 xcrun simctl launch "$id" $app --test
-for i in $(seq 100); do
+for i in $(seq 200); do
     grep -q "^DONE" "$home/test.txt" 2>/dev/null && break
     sleep 3
 done

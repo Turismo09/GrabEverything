@@ -143,8 +143,9 @@ Install [Python 3.10+](https://www.python.org/downloads/) first.
 
 Both install the requirements and update yt-dlp once a day.
 
-To build it yourself: `build.bat` on Windows, the zip ends up in `dist`. The rest are built by
-[build.yml](.github/workflows/build.yml), it works in your own fork too.
+To build it yourself, run `build.bat` on Windows (ends up in `dist`) or `bash build.sh` on Mac and Linux (ends up in `out`).
+The phone versions have their own `build.sh` in `android` and `ios`. GitHub runs all of them, see
+[build.yml](.github/workflows/build.yml), that works in your own fork too.
 
 ## Notes
 
