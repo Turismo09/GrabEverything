@@ -21,6 +21,7 @@ import updater
 updater.use_newest()  # before engine imports yt_dlp
 
 import art  # noqa: E402
+import compress  # noqa: E402
 import convert  # noqa: E402
 import engine  # noqa: E402
 from engine import AUDIO, AUDIO_QUALITIES, BROWSERS, GENERIC_TIERS, PLATFORMS, VIDEO, human_size, human_time  # noqa: E402
@@ -141,7 +142,7 @@ class JobRow(ctk.CTkFrame):
     def __init__(self, app, master, item):
         super().__init__(master, fg_color=SURFACE, corner_radius=14, border_width=1, border_color=BORDER)
         self.app, self.item = app, item
-        self.glyph = "sync" if item.site == "convert" else "download"
+        self.glyph = {"convert": "sync", "compress": "compress"}.get(item.site, "download")
         self.grid_columnconfigure(1, weight=1)
 
         self.thumb_img = ctk.CTkImage(self._thumb(), size=art.ROW_SIZE)
@@ -180,8 +181,9 @@ class JobRow(ctk.CTkFrame):
             img = art.from_b64_jpeg(item.thumb_b64)
         if img is None:
             glyph = "music" if item.site in ("spotify", "soundcloud") or "MP3" in item.label else "video"
-            if item.site == "convert":
-                target = convert.BY_EXT.get(item.label.split()[-1].lower())
+            if item.site in ("convert", "compress"):
+                ext = item.label.split()[-1] if item.site == "convert" else os.path.splitext(item.title)[1][1:]
+                target = convert.BY_EXT.get(ext.lower())
                 glyph = "music" if target and target.group == "audio" else "file"
             img = art.placeholder(art.ROW_SIZE, SURFACE_2, FAINT, glyph=glyph)
         return img
@@ -281,28 +283,26 @@ class JobRow(ctk.CTkFrame):
             self.bar.set(d["frac"])
         elif not d.get("item"):
             self._spin(True)
-        self._status(text, MUTED, "sync", ACCENT)
+        self._status(text, MUTED, self.glyph, ACCENT)
 
 
-class ConvertPanel(ctk.CTkFrame):
-    COLUMNS = 7
+class FilePanel(ctk.CTkFrame):
+    # pick files, look at them, press the button. convert and compress are both this
+    glyph, verb = "file", ""
+    can_open = ""
 
     def __init__(self, app, master):
         super().__init__(master, fg_color="transparent")
         self.app = app
-        self.infos, self.formats, self.picked = [], [], None
+        self.infos = []
         self.token = 0  # drops stale checks
-        self.last_pick = {}  # kind: format, so the next file starts with the same one
-        self.buttons = {}
-        self.shown = {}  # format: spot in the grid
-        self.marked = None
         self._reset_job = None
         self.grid_columnconfigure(0, weight=1)
 
         bar = app._card(self)
         bar.grid(row=0, column=0, sticky="ew")
         bar.grid_columnconfigure(1, weight=1)
-        self.badge = ctk.CTkImage(art.badge(SURFACE_2, glyph="sync", ink=MUTED), size=(34, 34))
+        self.badge = ctk.CTkImage(art.badge(SURFACE_2, glyph=self.glyph, ink=MUTED), size=(34, 34))
         ctk.CTkLabel(bar, text="", image=self.badge, width=34).grid(row=0, column=0, padx=(14, 4), pady=12)
         self.path_lbl = ctk.CTkLabel(bar, text="", height=40, font=app.font(15), anchor="w")
         self.path_lbl.grid(row=0, column=1, sticky="ew", padx=12)
@@ -323,11 +323,52 @@ class ConvertPanel(ctk.CTkFrame):
             view.grid_remove()
             self.views[name] = view
         self._build_message(self.views["empty"], "file", FAINT, "Pick a file" + (" or drop it here" if app.can_drop else ""),
-                            "Videos, music, pictures, PDF, Word, Excel, PowerPoint, subtitles, zip")
-        self._build_message(self.views["loading"], "sync", ACCENT, "Checking the file...", "")
+                            self.can_open)
+        self._build_message(self.views["loading"], self.glyph, ACCENT, "Checking the file...", "")
         self.error_title, self.error_text = self._build_message(self.views["error"], "error", BAD, "", "")
-        self._build_ready(self.views["ready"])
+
+        view = self.views["ready"]
+        view.grid_columnconfigure(1, weight=1)
+        view.grid_rowconfigure(0, weight=1)
+        self.thumb_lbl = ctk.CTkLabel(view, text="", image=app.placeholder_img)
+        self.thumb_lbl.grid(row=0, column=0, padx=(0, 22))
+        col = self.col = ctk.CTkFrame(view, fg_color="transparent", width=300, height=240)
+        col.grid(row=0, column=1, sticky="nsew")
+        col.grid_propagate(False)  # fixed size, same tk resize loop as JobRow
+        col.grid_columnconfigure(0, weight=1)
+        top = ctk.CTkFrame(col, fg_color="transparent")
+        top.grid(row=0, column=0, sticky="w")
+        self.kind_chip = app._chip(top)
+        self.kind_chip.pack(side="left")
+        self.detail_lbl = ctk.CTkLabel(top, text="", font=app.font(13), text_color=MUTED, height=24)
+        self.detail_lbl.pack(side="left", padx=(10, 0))
+        self.title_lbl = ctk.CTkLabel(col, text="", font=app.font(17, "semibold"), text_color=TEXT, anchor="w", height=24)
+        self.title_lbl.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        self._build_options(col)
+        action = ctk.CTkFrame(col, fg_color="transparent")
+        action.grid(row=9, column=0, sticky="ew", pady=(8, 0))
+        action.grid_columnconfigure(0, weight=1)
+        self.note_lbl = ctk.CTkLabel(action, text="", font=app.font(13), text_color=MUTED, anchor="w")
+        self.note_lbl.grid(row=0, column=0, sticky="ew", padx=(2, 10))
+        self.go_btn = ctk.CTkButton(action, text=self.verb, image=app.icon(self.glyph, "white", 16), compound="left",
+                                    width=160, height=42, corner_radius=11, fg_color=ACCENT, hover_color=ACCENT_HOVER,
+                                    text_color="white", text_color_disabled=FAINT, font=app.font(15, "semibold"),
+                                    command=self.start)
+        self.go_btn.grid(row=0, column=1, sticky="e")
+        col.bind("<Configure>", lambda _e: self._fit())
         self.clear()
+
+    def _build_options(self, col):
+        raise NotImplementedError
+
+    def on_checked(self, token, infos):
+        raise NotImplementedError
+
+    def start(self):
+        raise NotImplementedError
+
+    def type_ahead(self, event):
+        pass
 
     def _build_message(self, view, glyph, color, title, text):
         box = ctk.CTkFrame(view, fg_color="transparent")
@@ -338,55 +379,6 @@ class ConvertPanel(ctk.CTkFrame):
         sub = ctk.CTkLabel(box, text=text, font=self.app.font(13), text_color=MUTED)
         sub.pack()
         return head, sub
-
-    def _build_ready(self, view):
-        app = self.app
-        view.grid_columnconfigure(1, weight=1)
-        view.grid_rowconfigure(0, weight=1)
-        self.thumb_lbl = ctk.CTkLabel(view, text="", image=app.placeholder_img)
-        self.thumb_lbl.grid(row=0, column=0, padx=(0, 22))
-
-        col = self.col = ctk.CTkFrame(view, fg_color="transparent", width=300, height=240)
-        col.grid(row=0, column=1, sticky="nsew")
-        col.grid_propagate(False)  # fixed size, same tk resize loop as JobRow
-        col.grid_columnconfigure(0, weight=1)
-        col.grid_rowconfigure(3, weight=1)
-
-        top = ctk.CTkFrame(col, fg_color="transparent")
-        top.grid(row=0, column=0, sticky="w")
-        self.kind_chip = app._chip(top)
-        self.kind_chip.pack(side="left")
-        self.detail_lbl = ctk.CTkLabel(top, text="", font=app.font(13), text_color=MUTED, height=24)
-        self.detail_lbl.pack(side="left", padx=(10, 0))
-        self.title_lbl = ctk.CTkLabel(col, text="", font=app.font(17, "semibold"), text_color=TEXT, anchor="w", height=24)
-        self.title_lbl.grid(row=1, column=0, sticky="ew", pady=(6, 0))
-
-        self.search = ctk.CTkEntry(col, height=34, corner_radius=9, border_width=1, border_color=BORDER,
-                                   fg_color=SURFACE_2, text_color=TEXT, font=app.font(13),
-                                   placeholder_text="Search formats, like mp3 or ringtone", placeholder_text_color=FAINT)
-        self.search.grid(row=2, column=0, sticky="ew", pady=(8, 8))
-        self.search.bind("<KeyRelease>", self._on_search)
-
-        self.grid_box = ctk.CTkScrollableFrame(col, fg_color="transparent", corner_radius=0, height=84,
-                                               scrollbar_button_color=SURFACE_2, scrollbar_button_hover_color=SURFACE_3)
-        self.grid_box.grid(row=3, column=0, sticky="nsew")
-        self.grid_box._scrollbar.configure(height=0)  # its own minimum is taller than the box
-        app._autohide_scrollbar(self.grid_box)
-        for n in range(self.COLUMNS):
-            self.grid_box.grid_columnconfigure(n, weight=1, uniform="format")
-        self.none_lbl = ctk.CTkLabel(self.grid_box, text="", font=app.font(13), text_color=MUTED, anchor="w")
-
-        action = ctk.CTkFrame(col, fg_color="transparent")
-        action.grid(row=4, column=0, sticky="ew", pady=(8, 0))
-        action.grid_columnconfigure(0, weight=1)
-        self.pick_lbl = ctk.CTkLabel(action, text="", font=app.font(13), text_color=MUTED, anchor="w")
-        self.pick_lbl.grid(row=0, column=0, sticky="ew", padx=(2, 10))
-        self.go_btn = ctk.CTkButton(action, text="Convert", image=app.icon("sync", "white", 16), compound="left",
-                                    width=160, height=42, corner_radius=11, fg_color=ACCENT, hover_color=ACCENT_HOVER,
-                                    text_color="white", text_color_disabled=FAINT, font=app.font(15, "semibold"),
-                                    command=self.start)
-        self.go_btn.grid(row=0, column=1, sticky="e")
-        col.bind("<Configure>", lambda _e: self._fit())
 
     def _show(self, name):
         for key, view in self.views.items():
@@ -400,13 +392,13 @@ class ConvertPanel(ctk.CTkFrame):
 
     def clear(self):
         self.token += 1
-        self.infos, self.formats, self.picked = [], [], None
+        self.infos = []
         self.path_lbl.configure(text="No file picked", text_color=FAINT)
         self.clear_btn.grid_remove()
         self._show("empty")
 
     def choose(self):
-        paths = filedialog.askopenfilenames(parent=self.app, title="Files to convert")
+        paths = filedialog.askopenfilenames(parent=self.app, title=f"Files to {self.verb.lower()}")
         if paths:
             self.load(paths)
 
@@ -429,13 +421,75 @@ class ConvertPanel(ctk.CTkFrame):
         self._show("loading")
 
         def work():
-            self.app.events.put(("checked", token, convert.detect_all(files, self.app.ffmpeg)))
+            self.app.events.put(("checked", self, token, convert.detect_all(files, self.app.ffmpeg)))
         threading.Thread(target=work, daemon=True).start()
 
     def _error(self, title, text=""):
         self.error_title.configure(text=title)
         self.error_text.configure(text=text)
         self._show("error")
+
+    def _show_files(self, good, skipped=0):
+        self.infos = good
+        first = good[0]
+        kinds = {i.label for i in good}
+        self.kind_chip.configure(text=(first.label or "File") if len(kinds) == 1 else "Mixed")
+        bits = [first.detail] if len(good) == 1 and first.detail else []
+        bits.append(human_size(sum(i.size for i in good)))
+        if skipped:
+            bits.append(f"{skipped} can't be {self.verb.lower()}ed")
+        self.detail_lbl.configure(text=" · ".join(bits))
+        self.thumb = ctk.CTkImage(self._picture(first), size=art.PREVIEW_SIZE)
+        self.thumb_lbl.configure(image=self.thumb)
+        self._fit()
+
+    def _picture(self, info):
+        if info.thumb is not None:
+            return art.fit_thumb(info.thumb, art.PREVIEW_SIZE)
+        return art.placeholder(art.PREVIEW_SIZE, SURFACE_2, FAINT, glyph="music" if info.kind == "audio" else "file")
+
+    def _add(self, job):
+        if any(getattr(i, "key", None) == job.key and i.state in ("queued", "running") for i in self.app.items.values()):
+            self._flash("Already added", "info")
+            return
+        self.app._add_job(job)
+        self._flash("Added", "check")
+
+    def _flash(self, text, glyph):
+        if self._reset_job:
+            self.after_cancel(self._reset_job)
+        self.go_btn.configure(text=text, image=self.app.icon(glyph, "white", 16))
+        self._reset_job = self.after(1500, lambda: self.go_btn.configure(
+            text=self.verb, image=self.app.icon(self.glyph, "white", 16)))
+
+
+class ConvertPanel(FilePanel):
+    COLUMNS = 7
+    glyph, verb = "sync", "Convert"
+    can_open = "Videos, music, pictures, PDF, Word, Excel, PowerPoint, subtitles, zip"
+
+    def _build_options(self, col):
+        app = self.app
+        self.formats, self.picked = [], None
+        self.last_pick = {}  # kind: format, so the next file starts with the same one
+        self.buttons = {}
+        self.shown = {}  # format: spot in the grid
+        self.marked = None
+        col.grid_rowconfigure(3, weight=1)
+        self.search = ctk.CTkEntry(col, height=34, corner_radius=9, border_width=1, border_color=BORDER,
+                                   fg_color=SURFACE_2, text_color=TEXT, font=app.font(13),
+                                   placeholder_text="Search formats, like mp3 or ringtone", placeholder_text_color=FAINT)
+        self.search.grid(row=2, column=0, sticky="ew", pady=(8, 8))
+        self.search.bind("<KeyRelease>", self._on_search)
+
+        self.grid_box = ctk.CTkScrollableFrame(col, fg_color="transparent", corner_radius=0, height=84,
+                                               scrollbar_button_color=SURFACE_2, scrollbar_button_hover_color=SURFACE_3)
+        self.grid_box.grid(row=3, column=0, sticky="nsew")
+        self.grid_box._scrollbar.configure(height=0)  # its own minimum is taller than the box
+        app._autohide_scrollbar(self.grid_box)
+        for n in range(self.COLUMNS):
+            self.grid_box.grid_columnconfigure(n, weight=1, uniform="format")
+        self.none_lbl = ctk.CTkLabel(self.grid_box, text="", font=app.font(13), text_color=MUTED, anchor="w")
 
     def on_checked(self, token, infos):
         if token != self.token:
@@ -448,32 +502,16 @@ class ConvertPanel(ctk.CTkFrame):
         if not self.formats:
             self._error("These can't all turn into the same type.", "Do them separately.")
             return
-        self.infos = good
-        first = good[0]
-        kinds = {i.label for i in good}
-        self.kind_chip.configure(text=first.label if len(kinds) == 1 else "Mixed")
-        bits = [first.detail] if len(good) == 1 and first.detail else []
-        bits.append(human_size(sum(i.size for i in good)))
-        if len(good) < len(infos):
-            bits.append(f"{len(infos) - len(good)} can't be converted")
-        self.detail_lbl.configure(text=" · ".join(bits))
-        self.thumb = ctk.CTkImage(self._picture(first), size=art.PREVIEW_SIZE)
-        self.thumb_lbl.configure(image=self.thumb)
+        self._show_files(good, len(infos) - len(good))
         self.search.delete(0, "end")
-        self.picked = next((f for f in self.formats if f.ext == self.last_pick.get(first.kind)), None)
+        self.picked = next((f for f in self.formats if f.ext == self.last_pick.get(good[0].kind)), None)
         if self.picked:  # the one you used last goes first
             self.formats.remove(self.picked)
             self.formats.insert(0, self.picked)
-        self._fit()
         self._show_formats(self.formats)
         self._show("ready")
         self.focus_set()  # not the search box, its hint would vanish
         getattr(self.search, "_activate_placeholder", lambda: None)()
-
-    def _picture(self, info):
-        if info.thumb is not None:
-            return art.fit_thumb(info.thumb, art.PREVIEW_SIZE)
-        return art.placeholder(art.PREVIEW_SIZE, SURFACE_2, FAINT, glyph="music" if info.kind == "audio" else "file")
 
     def _show_formats(self, formats):
         spots = {f.ext: n for n, f in enumerate(formats)}
@@ -507,7 +545,7 @@ class ConvertPanel(ctk.CTkFrame):
             if new:
                 self.buttons[new].configure(fg_color=SELECTED, border_color=ACCENT)
             self.marked = new
-        self.pick_lbl.configure(text=f"{self.picked.ext.upper()} · {self.picked.name}" if self.picked else "Pick a format")
+        self.note_lbl.configure(text=f"{self.picked.ext.upper()} · {self.picked.name}" if self.picked else "Pick a format")
         self.go_btn.configure(state="normal" if self.picked else "disabled", fg_color=ACCENT if self.picked else SURFACE_3)
 
     def _on_search(self, event):
@@ -536,24 +574,171 @@ class ConvertPanel(ctk.CTkFrame):
     def start(self):
         if self.view != "ready" or not self.picked:
             return
-        job = convert.ConvertJob(self.app.events, self.infos, self.picked.ext, self.app.ffmpeg,
-                                 self.app.settings["folder"])
         self.last_pick[self.infos[0].kind] = self.picked.ext
-        if any(getattr(i, "key", None) == job.key and i.state in ("queued", "running") for i in self.app.items.values()):
-            self._flash("Already added", "info")
-            return
-        self.app._add_job(job)
-        self._flash("Added", "check")
+        self._add(convert.ConvertJob(self.app.events, self.infos, self.picked.ext, self.app.ffmpeg,
+                                     self.app.settings["folder"]))
 
-    def _flash(self, text, glyph):
-        if self._reset_job:
-            self.after_cancel(self._reset_job)
-        self.go_btn.configure(text=text, image=self.app.icon(glyph, "white", 16))
-        self._reset_job = self.after(1500, lambda: self.go_btn.configure(
-            text="Convert", image=self.app.icon("sync", "white", 16)))
+
+class CompressPanel(FilePanel):
+    glyph, verb = "compress", "Compress"
+    can_open = "Any file works. Videos, music, pictures, PDF and Office files shrink the most"
+
+    def _build_options(self, col):
+        app = self.app
+        self.methods, self.method, self.percent, self.level, self.limit = [], None, 50, 6, None
+        self.last = {}  # kind: method, percent
+        sizes = ctk.CTkFrame(col, fg_color="transparent")
+        sizes.grid(row=2, column=0, sticky="ew", pady=(10, 0))
+        sizes.grid_columnconfigure(0, weight=1)
+        self.size_lbl = ctk.CTkLabel(sizes, text="", font=app.font(20, "semibold"), text_color=TEXT, anchor="w", height=28)
+        self.size_lbl.grid(row=0, column=0, sticky="w")
+        self.saved_lbl = ctk.CTkLabel(sizes, text="", font=app.font(14, "semibold"), text_color=ACCENT, height=28)
+        self.saved_lbl.grid(row=0, column=1, sticky="e", padx=(8, 2))
+        self.slider = ctk.CTkSlider(col, height=18, from_=10, to=95, number_of_steps=85, fg_color=SURFACE_3,
+                                    progress_color=ACCENT, button_color=TEXT, button_hover_color="white",
+                                    command=self._on_slider)
+        self.slider.grid(row=3, column=0, sticky="ew", pady=(6, 0))
+
+        row = ctk.CTkFrame(col, fg_color="transparent")
+        row.grid(row=4, column=0, sticky="ew", pady=(14, 0))
+        row.grid_columnconfigure(1, weight=1)
+        self.menu = app._menu(row, [""], self._on_menu, width=200)
+        self.menu.grid(row=0, column=0, sticky="w")
+        self.under = ctk.CTkFrame(row, fg_color="transparent")
+        self.under.grid(row=0, column=2, sticky="e")
+        ctk.CTkLabel(self.under, text="or fit under", font=app.font(13), text_color=MUTED).pack(side="left")
+        self.box = ctk.CTkEntry(self.under, width=62, height=34, corner_radius=9, border_width=1, border_color=BORDER,
+                                fg_color=SURFACE_2, text_color=TEXT, font=app.font(13), justify="center")
+        self.box.pack(side="left", padx=8)
+        self.box.bind("<KeyRelease>", self._on_box)
+        ctk.CTkLabel(self.under, text="MB", font=app.font(13), text_color=MUTED).pack(side="left", padx=(0, 2))
+        col.grid_rowconfigure(5, weight=1)
+
+    def on_checked(self, token, infos):
+        if token != self.token:
+            return
+        good = [i for i in infos if i.size and i.problem != "Couldn't open the file."]
+        if not good:
+            self._error(infos[0].problem or "The file is empty.", infos[0].name if len(infos) == 1 else "")
+            return
+        self._show_files(good, len(infos) - len(good))
+        self.methods, start = compress.methods_for(good)
+        method, self.percent = self.last.get(self._kind(), (start, 50))
+        self.method = next((m for m in self.methods if m.key == method), None) or next(
+            m for m in self.methods if m.key == start)
+        self.menu.configure(values=[f"{m.name} · {m.text}" for m in self.methods])
+        self.box.delete(0, "end")
+        self.limit = None
+        self._refresh()
+        self._show("ready")
+        self.focus_set()
+
+    def _kind(self):
+        kinds = {compress.kind_of(i) for i in self.infos}
+        return kinds.pop() if len(kinds) == 1 else "mixed"
+
+    def _on_menu(self, text):
+        self.method = next(m for m in self.methods if text == f"{m.name} · {m.text}")
+        self._refresh()
+
+    def _on_slider(self, value):
+        if self.method.aims:
+            self.percent = round(value)
+            if self.limit is not None or self.box.get():
+                self.limit = None
+                self.box.delete(0, "end")
+        else:
+            self.level = round(value)
+        self._refresh()
+
+    def _on_box(self, event):
+        if event.keysym in ("Return", "Escape"):
+            return
+        text = self.box.get().strip().replace(",", ".")
+        try:
+            size = float(text)
+            self.limit = size * 1e6 if 0.01 <= size < 1e6 else 0
+        except ValueError:
+            self.limit = 0 if text else None  # 0: that's not a size
+        self._refresh()
+
+    def _target(self, info):
+        want = min(self.limit, info.size) if self.limit else info.size * (1 - self.percent / 100)
+        key = compress.best_method(info) if self.method.key == "auto" else self.method.key
+        return max(int(want), min(compress.lowest(info, key), info.size)), int(want)
+
+    def _refresh(self):
+        infos, method = self.infos, self.method
+        total = sum(i.size for i in infos)
+        self.menu.set(method.name)
+        steps = (10, 95, 85) if method.aims else (1, 9, 8)
+        if self.slider.cget("to") != steps[1]:
+            self.slider.configure(from_=steps[0], to=steps[1], number_of_steps=steps[2])
+        self.under.grid() if method.aims else self.under.grid_remove()
+        if not method.aims:
+            self.slider.set(self.level)
+            self.size_lbl.configure(text=human_size(total))
+            speed = "Fastest" if self.level == 1 else "Smallest" if self.level == 9 else f"Level {self.level} of 9"
+            self.saved_lbl.configure(text=speed)
+            packed = {"video", "audio", "image", "animation", "pdf", "office"}
+            note = "Nothing gets lost" + (", all in one file" if len(infos) > 1 else "")
+            if method.key in compress.PACKS and all(compress.kind_of(i) in packed and i.ext not in ("wav", "bmp") for i in infos):
+                note += ", but it won't shrink much"
+            self._note(note)
+            return
+        if self.limit == 0:
+            self.size_lbl.configure(text=human_size(total))
+            self.saved_lbl.configure(text="")
+            self._note("Type a size, like 10", ok=False)
+            return
+        targets = [self._target(i) for i in infos]
+        after = sum(t for t, _ in targets)
+        saved = round((1 - after / total) * 100)
+        self.slider.set(min(max(saved if self.limit else self.percent, 10), 95))
+        self.size_lbl.configure(text=f"{human_size(total)}  →  {human_size(after)}")
+        self.saved_lbl.configure(text=f"{saved}% smaller")
+        if self.limit and all(i.size <= self.limit for i in infos):
+            self.size_lbl.configure(text=human_size(total))
+            self.saved_lbl.configure(text="")
+            self._note("Already under that", ok=False)
+        elif any(t > want for t, want in targets):
+            self._note("Can't go lower than this", WARN)
+        elif len(infos) > 1:
+            self._note(f"{len(infos)} files, each on its own")
+        else:
+            text, rough = compress.note(infos[0], method.key, targets[0][0])
+            self._note(f"{text}, will be rough" if rough else f"{method.text} · {text}" if text else method.text,
+                       WARN if rough else MUTED)
+
+    def _note(self, text, color=MUTED, ok=True):
+        self.note_lbl.configure(text=text[:1].upper() + text[1:], text_color=color)
+        self.go_btn.configure(state="normal" if ok else "disabled", fg_color=ACCENT if ok else SURFACE_3)
+
+    def type_ahead(self, event):
+        if self.view != "ready" or self.app.focus_get() == getattr(self.box, "_entry", None):
+            return
+        if event.keysym in ("Left", "Right"):
+            step = (5 if self.method.aims else 1) * (1 if event.keysym == "Right" else -1)
+            low, high = (10, 95) if self.method.aims else (1, 9)
+            self._on_slider(min(max((self.percent if self.method.aims else self.level) + step, low), high))
+        elif self.method.aims and event.char and event.char in "0123456789":  # typing a number means a size
+            self.box.focus_set()
+            self.box.insert("end", event.char)
+            self._on_box(event)
+
+    def start(self):
+        if self.view != "ready" or self.go_btn.cget("state") == "disabled":
+            return
+        self.last[self._kind()] = self.method.key, self.percent
+        aim = dict(level=self.level) if not self.method.aims else \
+            dict(limit=self.limit) if self.limit else dict(ratio=1 - self.percent / 100)
+        self._add(compress.CompressJob(self.app.events, self.infos, self.app.ffmpeg, self.app.settings["folder"],
+                                       self.method.key, **aim))
 
 
 class App(ctk.CTk, DropBase):
+    TOOLS = {"Download": "download", "Convert": "convert", "Compress": "compress"}
+
     def __init__(self):
         super().__init__(fg_color=BG)
         self.title(engine.APP_NAME)
@@ -584,7 +769,7 @@ class App(ctk.CTk, DropBase):
         self.history = engine.load_history()
 
         self.page = "main"
-        self.tool = "download"  # or "convert"
+        self.tool = "download"  # or "convert", "compress"
         self.row_gap = 8
         self._last_clip = None
         self._clip_job = None
@@ -612,8 +797,8 @@ class App(ctk.CTk, DropBase):
     def _on_drop(self, event):
         paths = self.tk.splitlist(event.data)
         if paths:
-            self._set_tool("convert")
-            self.convert_panel.load(paths)
+            self._set_tool(self._file_tool())
+            self.panels[self.tool].load(paths)
         return event.action
 
     def _set_icon(self):
@@ -722,8 +907,10 @@ class App(ctk.CTk, DropBase):
             pills.append(("Install Deno", self._install_deno))
         self.settings_btn = self._button(right, "Settings", self._toggle_settings, glyph="settings", width=112)
         self.settings_btn.pack(side="left")
-        self.tool_btn = self._button(right, "Convert files", self._on_tool_btn, glyph="sync", width=146)
-        self.tool_btn.pack(side="left", padx=(0, 8), before=self.settings_btn)
+        self.tool_seg = self._segmented(right, list(self.TOOLS), lambda name: self._set_tool(self.TOOLS[name]))
+        self.tool_seg.configure(height=36)
+        self.tool_seg.set("Download")
+        self.tool_seg.pack(side="left", padx=(0, 8), before=self.settings_btn)
         self.header_right = right
         for text, command in pills:
             pill = self._pill(text, command, "warning")
@@ -735,14 +922,14 @@ class App(ctk.CTk, DropBase):
                              height=32, corner_radius=16, fg_color=WARN_SOFT, hover_color=BAD_SOFT,
                              text_color=WARN, text_color_disabled=WARN, font=self.font(12, "semibold"), width=10,
                              command=command)
-        pill.pack(side="left", padx=(0, 8), before=self.tool_btn)
+        pill.pack(side="left", padx=(0, 8), before=self.tool_seg)
         return pill
 
     def _build_main(self, page):
         page.grid_columnconfigure(0, weight=1)
         page.grid_rowconfigure(3, weight=1)
 
-        self.convert_panel = ConvertPanel(self, page)
+        self.panels = {"convert": ConvertPanel(self, page), "compress": CompressPanel(self, page)}
 
         # link bar
         bar = self.link_bar = self._card(page)
@@ -1011,54 +1198,50 @@ class App(ctk.CTk, DropBase):
             self.page_settings.grid(row=1, column=0, sticky="nsew", padx=PAD, pady=(18, 18))
             self.settings_btn.configure(state="disabled")
             self.page = "settings"
-            self._refresh_tool_btn()
+            self.tool_seg.set("")  # so any of them can be clicked to get back
         else:
             self.page_settings.grid_remove()
             self.page_main.grid()
             self.settings_btn.configure(state="normal")
             self.page = "main"
-            self._refresh_tool_btn()
-
-    def _on_tool_btn(self):
-        self._set_tool("download" if self.tool == "convert" and self.page == "main" else "convert")
+            self.tool_seg.set(self.tool.capitalize())
 
     def _set_tool(self, tool):
         if self.page != "main":
             self._toggle_settings()
         if tool != self.tool:
             self.tool = tool
-            converting = tool == "convert"
             for widget in (self.link_bar, self.preview):
-                widget.grid_remove() if converting else widget.grid()
-            if converting:
-                self.convert_panel.grid(row=0, column=0, rowspan=2, sticky="ew")
-            else:
-                self.convert_panel.grid_remove()
+                widget.grid() if tool == "download" else widget.grid_remove()
+            for name, panel in self.panels.items():
+                if name == tool:
+                    panel.grid(row=0, column=0, rowspan=2, sticky="ew")
+                else:
+                    panel.grid_remove()
             self.focus_set()
             self._refresh_footer()
             self._check_clipboard()
-        self._refresh_tool_btn()
+        self.tool_seg.set(tool.capitalize())
 
-    def _refresh_tool_btn(self):
-        back = self.tool == "convert" and self.page == "main"
-        self.tool_btn.configure(text="Download links" if back else "Convert files",
-                                image=self.icon("download" if back else "sync", TEXT, 15))
+    def _file_tool(self):
+        return self.tool if self.tool in self.panels else "convert"
 
     def _on_links(self):
         return self.page == "main" and self.tool == "download"
 
-    def _converting(self):
-        return self.page == "main" and self.tool == "convert"
+    def _panel(self):
+        # the convert or compress one, if it's on screen
+        return self.panels.get(self.tool) if self.page == "main" else None
 
     def _refresh_footer(self):
-        converting = self.tool == "convert"
-        self.saving_lbl.configure(text="Saves next to the original" if converting else "Saving to")
-        self.folder_link.grid_remove() if converting else self.folder_link.grid()
-        self.keys_lbl.configure(text="Ctrl+O choose · Enter convert · Esc clear" if converting else
+        files = self.tool in self.panels
+        self.saving_lbl.configure(text="Saves next to the original" if files else "Saving to")
+        self.folder_link.grid_remove() if files else self.folder_link.grid()
+        self.keys_lbl.configure(text=f"Ctrl+O choose · Enter {self.tool} · Esc clear" if files else
                                 "Ctrl+V paste · Enter download · Esc clear")
         self.folder_link.configure(text=engine.short_path(self.settings["folder"], 60))
         browser = self.settings["browser"]
-        if browser == "No login" or converting:
+        if browser == "No login" or files:
             self.login_chip.grid_remove()
         else:
             self.login_chip.configure(text=f" {browser} login")
@@ -1411,14 +1594,17 @@ class App(ctk.CTk, DropBase):
         self._refresh_list_chrome()
 
     def _pump(self):
-        # converting has its own two slots, so it doesn't hold up downloads
-        free = {False: self.settings["parallel"], True: 2}
+        # converting and compressing don't hold up downloads. compressing goes one by one, it needs a lot of ram
+        free = {"download": self.settings["parallel"], "convert": 2, "compress": 1}
+
+        def lane(item):
+            return item.site if item.site in free else "download"
         for item in self.items.values():
             if item.state == "running":
-                free[item.site == "convert"] -= 1
+                free[lane(item)] -= 1
         for job in sorted((i for i in self.items.values() if i.state == "queued"), key=lambda j: j.id):
-            if free[job.site == "convert"] > 0:
-                free[job.site == "convert"] -= 1
+            if free[lane(job)] > 0:
+                free[lane(job)] -= 1
                 job.start()
                 self.rows[job.id].refresh()
         self._update_title()
@@ -1638,21 +1824,21 @@ class App(ctk.CTk, DropBase):
         self.bind("<Control-o>", self._on_ctrl_o)
         self.bind("<Control-O>", self._on_ctrl_o)
         self.bind("<Escape>", self._on_escape)
-        self.bind("<Return>", lambda _e: self.convert_panel.start() if self._converting() else None)
-        self.bind("<Key>", lambda e: self.convert_panel.type_ahead(e) if self._converting() else None)
+        self.bind("<Return>", lambda _e: self._panel() and self._panel().start())
+        self.bind("<Key>", lambda e: self._panel() and self._panel().type_ahead(e))
         self.bind("<FocusIn>", self._on_focus_in)
 
     def _on_ctrl_o(self, _event=None):
-        self._set_tool("convert")
-        self.convert_panel.choose()
+        self._set_tool(self._file_tool())
+        self.panels[self.tool].choose()
 
     def _on_escape(self, _event=None):
         if self.page != "main":
             self._toggle_settings()
         elif self.tool == "download":
             self._clear_link()
-        elif self.convert_panel.view != "empty":
-            self.convert_panel.clear()
+        elif self.panels[self.tool].view != "empty":
+            self.panels[self.tool].clear()
         else:
             self._set_tool("download")
 
@@ -1665,7 +1851,7 @@ class App(ctk.CTk, DropBase):
                 elif event[0] == "job":
                     self._on_job_event(*event[1:])
                 elif event[0] == "checked":
-                    self.convert_panel.on_checked(*event[1:])
+                    event[1].on_checked(*event[2:])
                 elif event[0] == "update":
                     ok, message = event[1:]
                     self.update_btn.configure(state="normal", text="Update")
@@ -1712,7 +1898,7 @@ def main():
         app = App()
         files = [a for a in sys.argv[1:] if os.path.exists(a)]  # dropped on the exe
         if files:
-            app.after(100, lambda: (app._set_tool("convert"), app.convert_panel.load(files)))
+            app.after(100, lambda: (app._set_tool("convert"), app.panels["convert"].load(files)))
         app.mainloop()
     except Exception:
         log_crash(traceback.format_exc())

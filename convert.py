@@ -154,6 +154,7 @@ class FileInfo:
         self.fps = 0.0
         self.vcodec = self.acodec = None
         self.cover = False
+        self.clear = False  # has see-through parts
         self.thumb = None
 
     @property
@@ -261,6 +262,9 @@ def _probe_media(info, ffmpeg):
             size = re.search(r", (\d{2,5})x(\d{2,5})", line)
             if size:
                 info.width, info.height = int(size[1]), int(size[2])
+                turned = re.search(r"rotation of (-?\d+)", out)  # phones film sideways
+                if turned and abs(int(turned[1])) % 180 in (89, 90, 91):
+                    info.width, info.height = info.height, info.width
             fps = re.search(r"([\d.]+) fps", line)
             info.fps = float(fps[1]) if fps else 0.0
     if not info.vcodec and not info.acodec:
@@ -317,6 +321,7 @@ def _probe_image(info):
             info.width, info.height = img.size
             animated = getattr(img, "n_frames", 1) > 1 and ext in ("gif", "webp", "png", "avif")
             thumb = ImageOps.exif_transpose(img).convert("RGBA")
+            info.clear = thumb.getchannel("A").getextrema()[0] < 255
             info.thumb = _on_white(thumb)
     except Exception:
         return False
@@ -846,17 +851,16 @@ def stem_of(info):
     return name[:-len(own) - 1] if own.startswith("tar.") and name.lower().endswith(own) else os.path.splitext(name)[0]
 
 
-class ConvertJob(Job):
+class FileJob(Job):
+    # one job for one file or a whole batch. convert and compress both build on this
     noun = "File"
+    doing = "Converting..."
 
-    def __init__(self, events, infos, ext, ffmpeg, spare_folder):
-        infos = [i for i in infos if i.ext != ext]
+    def __init__(self, events, infos, ffmpeg, spare_folder, **about):
         first = infos[0]
-        same = len({i.ext for i in infos}) == 1
         super().__init__(events, title=first.name if len(infos) == 1 else f"{first.name} + {len(infos) - 1} more",
-                         label=f"{first.ext.upper()} to {ext.upper()}" if same else f"To {ext.upper()}",
-                         site="convert", thumb=first.thumb, key=(tuple(i.path for i in infos), ext))
-        self.infos, self.ext, self.ffmpeg = infos, ext, ffmpeg
+                         thumb=first.thumb, **about)
+        self.infos, self.ffmpeg = infos, ffmpeg
         self.spare_folder = spare_folder  # for when the file's own folder is read only
         self.info, self.at, self.folder = first, 0, None
 
@@ -880,22 +884,28 @@ class ConvertJob(Job):
         total = len(self.infos)
         self.emit("progress", {"frac": (self.at + frac) / total, "item": (self.at + 1, total) if total > 1 else None})
 
+    def _name(self, info):
+        raise NotImplementedError  # what the new file is called: (name, ext)
+
+    def _make(self, tmp, stem):
+        raise NotImplementedError  # writes tmp, or returns a list of files it made itself
+
     def _one(self):
-        info, ext = self.info, self.ext
+        info = self.info
         if not os.path.isfile(info.path):
             raise ConvertError("The original file is gone.")
         if len(self.infos) == 1:
-            self.emit("stage", {"text": "Converting..."})
+            self.emit("stage", {"text": self.doing})
         else:
             self._progress(0)
         own = os.path.dirname(info.path)
         self.folder = os.path.abspath(own if _can_write(own) else self.spare_folder)  # office wants backslashes
-        stem = stem_of(info)
+        stem, ext = self._name(info)
         # written under a temp name first, so a half finished file never looks done
         tmp = free_path(self.folder, f"{stem}{TEMP_TAG}{self.id}", ext)
         self.leftovers = {tmp}
         try:
-            made = self._convert(tmp, stem)
+            made = self._make(tmp, stem)
             self.check_cancel()
             if made:
                 self.files += made
@@ -910,7 +920,51 @@ class ConvertJob(Job):
             if os.path.isfile(tmp):
                 os.remove(tmp)
 
-    def _convert(self, tmp, stem):
+    def run_ffmpeg(self, args, out, start=0.0, end=1.0, cwd=None, before=()):
+        # gives back None when it worked, else what ffmpeg said
+        if not self.ffmpeg:
+            raise ConvertError("ffmpeg is missing.")
+        cmd = [self.ffmpeg, "-y", "-v", "error", "-nostdin", "-protocol_whitelist", "file,pipe", *before,
+               "-i", self.info.path, *args, "-stats_period", "0.25", "-progress", "pipe:1", out]
+        with tempfile.TemporaryFile() as log:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, stdin=subprocess.DEVNULL, cwd=cwd,
+                                    creationflags=NO_WINDOW)
+            try:
+                for line in proc.stdout:
+                    self.check_cancel()
+                    m = re.match(rb"out_time_us=(\d+)", line)
+                    if m and self.info.duration:
+                        self._progress(start + (end - start) * min(int(m[1]) / 1e6 / self.info.duration, 1.0))
+                if proc.wait() == 0 and (out == os.devnull or os.path.isfile(out) and os.path.getsize(out)):
+                    return None
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+                proc.stdout.close()
+            log.seek(0)
+            lines = log.read().decode("utf-8", "replace").strip().splitlines()
+        if any("No space left" in line for line in lines):
+            raise ConvertError("Disk full.")
+        if not lines or any("Cannot allocate memory" in line or "malloc" in line for line in lines):
+            raise ConvertError("Not enough memory. Close some stuff and try again.")
+        return re.sub(r"^(\[[^\]]*\] )+", "", lines[0])
+
+
+class ConvertJob(FileJob):
+    def __init__(self, events, infos, ext, ffmpeg, spare_folder):
+        infos = [i for i in infos if i.ext != ext]
+        first = infos[0]
+        same = len({i.ext for i in infos}) == 1
+        super().__init__(events, infos, ffmpeg, spare_folder, site="convert",
+                         label=f"{first.ext.upper()} to {ext.upper()}" if same else f"To {ext.upper()}",
+                         key=(tuple(i.path for i in infos), ext))
+        self.ext = ext
+
+    def _name(self, info):
+        return stem_of(info), self.ext
+
+    def _make(self, tmp, stem):
         info, ext, kind = self.info, self.ext, self.info.kind
         if kind in ("video", "audio") or (kind == "animation" and ext in VIDEO):
             return self._ffmpeg(tmp)
@@ -952,33 +1006,11 @@ class ConvertJob(Job):
             raise
 
     def _ffmpeg(self, tmp):
-        if not self.ffmpeg:
-            raise ConvertError("ffmpeg is missing.")
         error = ""
         for args in media_commands(self.info, self.ext):
-            cmd = [self.ffmpeg, "-y", "-v", "error", "-nostdin", "-protocol_whitelist", "file,pipe", "-i",
-                   self.info.path, *args, "-stats_period", "0.25", "-progress", "pipe:1", tmp]
-            with tempfile.TemporaryFile() as log:
-                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, stdin=subprocess.DEVNULL,
-                                        creationflags=NO_WINDOW)
-                try:
-                    for line in proc.stdout:
-                        self.check_cancel()
-                        m = re.match(rb"out_time_us=(\d+)", line)
-                        if m and self.info.duration:
-                            self._progress(min(int(m[1]) / 1e6 / self.info.duration, 1.0))
-                    if proc.wait() == 0 and os.path.isfile(tmp) and os.path.getsize(tmp):
-                        return
-                finally:
-                    if proc.poll() is None:
-                        proc.kill()
-                        proc.wait()
-                    proc.stdout.close()
-                log.seek(0)
-                lines = log.read().decode("utf-8", "replace").strip().splitlines()
-                error = re.sub(r"^(\[[^\]]*\] )+", "", lines[0]) if lines else ""
-                if any("No space left" in line for line in lines):
-                    raise ConvertError("Disk full.")
+            error = self.run_ffmpeg(args, tmp)
+            if error is None:
+                return
         raise ConvertError(f"Couldn't convert it. {error}"[:160].strip())
 
     def _pdf(self, tmp, stem):

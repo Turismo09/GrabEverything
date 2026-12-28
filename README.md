@@ -2,7 +2,7 @@
 
 # Grab
 
-Desktop app for downloading videos and everything, with a file converter built in. Works with YouTube, TikTok, Instagram,
+Desktop app for downloading videos and everything, with a file converter and compressor built in. Works with YouTube, TikTok, Instagram,
 Spotify and basically anything [yt-dlp](https://github.com/yt-dlp/yt-dlp) supports.
 
 ## Features
@@ -19,7 +19,7 @@ Spotify and basically anything [yt-dlp](https://github.com/yt-dlp/yt-dlp) suppor
 
 ![converter](assets/convert.png)
 
-Click "Convert files" or drop files on the window. Grab checks what they are, shows the common formats and has a search
+Open the Convert tab or drop files on the window. Grab checks what they are, shows the common formats and has a search
 for the rest. Do one or a whole bunch at once, they get saved next to the originals.
 
 | From | To |
@@ -36,6 +36,25 @@ for the rest. Do one or a whole bunch at once, they get saved next to the origin
 - PDF to Word keeps the text, headings and pictures, not the exact layout
 - sheet to PDF needs Office or LibreOffice too
 - doesn't do 7z, RAR, RAW camera photos or files with a password
+
+## Compress files
+
+![compressor](assets/compress.png)
+
+Open the Compress tab, drop any file in, then drag the slider or type a size like "under 10 MB". Grab aims for exactly
+that size, and tells you if it's going to look rough. Your original stays where it is.
+
+| File | Types |
+| --- | --- |
+| video | H.264, H.265 (HEVC), AV1, VP9, MPEG-4 |
+| audio | MP3, AAC, Opus, Vorbis, WMA, FLAC |
+| pictures | JPG, WebP, AVIF, HEIC, PNG, GIF |
+| PDF, Word, Excel, PowerPoint | stays the same type, the pictures inside get smaller |
+| anything else | ZIP, 7Z, TAR.XZ, TAR.ZST, TAR.BZ2, TAR.GZ |
+
+- H.264 plays everywhere. H.265 looks better at the same size but takes longer, AV1 even more so
+- the archive types don't lose anything, so there you pick how hard it tries and not the size
+- stuff that's already packed (games, zips, most videos) won't get much smaller as a ZIP or 7Z
 
 ![settings](assets/settings.png)
 
@@ -64,7 +83,7 @@ To build the exe yourself, run `build.bat`. The zip ends up in `dist`.
 
 ## Notes
 
-- shortcuts: `Ctrl+V` paste, `Ctrl+O` pick files to convert, `Enter` download/convert, `Esc` clear
+- shortcuts: `Ctrl+V` paste, `Ctrl+O` pick files, `Enter` download/convert/compress, `Esc` clear
 - settings and history are saved in `~/.grab_settings.json` and `~/.grab_history.json`
 - if a site stops working, update yt-dlp (Settings > Update)
 - only download stuff you're allowed to
@@ -75,7 +94,8 @@ To build the exe yourself, run `build.bat`. The zip ends up in `dist`.
 [CustomTkinter](https://github.com/TomSchimansky/CustomTkinter), [Pillow](https://python-pillow.org),
 [mutagen](https://github.com/quodlibet/mutagen), [pypdfium2](https://github.com/pypdfium2-team/pypdfium2),
 [pillow-heif](https://github.com/bigcat88/pillow_heif), [resvg](https://github.com/linebender/resvg),
-[openpyxl](https://openpyxl.readthedocs.io), [tkinterdnd2](https://github.com/Eliav2/tkinterdnd2),
+[openpyxl](https://openpyxl.readthedocs.io), [pikepdf](https://github.com/pikepdf/pikepdf),
+[py7zr](https://github.com/miurahr/py7zr), [tkinterdnd2](https://github.com/Eliav2/tkinterdnd2),
 [comtypes](https://github.com/enthought/comtypes). Site logos are from [Simple Icons](https://simpleicons.org) (CC0)
 and are trademarks of their sites. Screenshots show open movies by [Blender Studio](https://studio.blender.org/films/)
 (CC BY).

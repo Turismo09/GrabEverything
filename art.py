@@ -18,6 +18,7 @@ GLYPHS = {
     "error": "", "link": "", "back": "", "video": "",
     "audio": "", "trash": "", "warning": "", "music": "",
     "list": "", "lock": "", "info": "", "sync": "", "file": "",
+    "compress": "",
 }
 
 _icon_font_cache = {}
