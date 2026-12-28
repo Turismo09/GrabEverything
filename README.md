@@ -85,6 +85,8 @@ below, it's the same app.
 Extract the zip and open Grab. The first time, your Mac blocks it since it's not signed. Go to System Settings > Privacy &
 Security, scroll down and click Open Anyway.
 
+If a release has no `-mac.zip`, get the Intel one. It works on newer Macs too, your Mac asks to install Rosetta first.
+
 ### Linux
 
 Extract it and run `Grab` in the folder. Made on Ubuntu 22.04, so anything about that new or newer should work.

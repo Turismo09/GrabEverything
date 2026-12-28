@@ -34,4 +34,5 @@ print(c['exception'], c.get('asi', ''), [f.get('symbol') for f in t['frames'][:1
     exit 1
 fi
 sed -n 's/^FAIL */::error::/p' "$home/test.txt"
+sed -nE 's/^(ok|skip) +youtube/::notice::\1 youtube/p' "$home/test.txt"
 grep -q "^DONE bad=0" "$home/test.txt"
